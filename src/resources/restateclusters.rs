@@ -44,7 +44,7 @@ pub struct RestateClusterSpec {
 }
 
 /// Cluster-wide configuration options
-#[derive(Deserialize, Serialize, Clone, Default, Debug, KubeSchema)]
+#[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Cluster {
     /// Whether the operator should automatically provision the cluster.
@@ -53,11 +53,10 @@ pub struct Cluster {
     #[serde(default)]
     pub auto_provision: bool,
     /// logReplication is the number of nodes each log record is replicated to. It is passed to
-    /// ProvisionCluster, and on a running cluster the operator raises the live value to it once every
-    /// node is ready and there are at least 2 * logReplication - 1 log-server nodes. It is allowed to
-    /// increase but not decrease. If unset, the operator leaves log replication alone.
+    /// ProvisionCluster, and on a running cluster the operator changes the live value to it once every
+    /// node is ready and there are at least 2 * logReplication - 1 log-server nodes. Lowering it does
+    /// not make a node safe to remove. If unset, the operator leaves log replication alone.
     #[schemars(range(min = 1, max = 255))]
-    #[x_kube(validation = Rule::new("self >= oldSelf").message("logReplication cannot be decreased"))]
     pub log_replication: Option<i32>,
 }
 

@@ -64,9 +64,9 @@ class Cluster {
   autoProvision: Boolean?
 
   /// logReplication is the number of nodes each log record is replicated to. It is passed to
-  /// ProvisionCluster, and on a running cluster the operator raises the live value to it once every node
-  /// is ready and there are at least 2 * logReplication - 1 log-server nodes. It is allowed to increase
-  /// but not decrease. If unset, the operator leaves log replication alone.
+  /// ProvisionCluster, and on a running cluster the operator changes the live value to it once every
+  /// node is ready and there are at least 2 * logReplication - 1 log-server nodes. Lowering it does not
+  /// make a node safe to remove. If unset, the operator leaves log replication alone.
   logReplication: Int(isBetween(1.0, 255.0))?
 }
 

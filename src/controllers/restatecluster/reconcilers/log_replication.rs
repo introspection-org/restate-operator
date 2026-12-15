@@ -23,13 +23,13 @@ use cluster_ctrl::{
 const LOG_SERVER_ROLE: &str = "log-server";
 const READ_WRITE: &str = "read-write";
 
-/// Reads the cluster's log replication into `observed`, and raises it to `desired` when that is
+/// Reads the cluster's log replication into `observed`, and changes it to `desired` when that is
 /// safe. Call only once every pod of the StatefulSet is ready.
 ///
 /// Restate's SetClusterConfiguration stores any replication without checking it can be met. Once
 /// stored, each log's tail segment is sealed and a new one is created with the new replication; if
 /// too few log-servers are writable for it, the new segment cannot be created and the log stays
-/// sealed, refusing appends. So the raise is held until every node is alive, every log-server is
+/// sealed, refusing appends. So the change is held until every node is alive, every log-server is
 /// ready (and read-write, where the server reports it), all nodes run the same Restate version, and
 /// there are at least 2 * desired - 1 log-servers.
 pub async fn reconcile_log_replication(
@@ -78,14 +78,6 @@ pub async fn reconcile_log_replication(
     if desired == current {
         return Ok(());
     }
-    if desired < current {
-        return Err(not_ready(
-            "LogReplicationDecrease",
-            format!(
-                "spec.cluster.logReplication {desired} is below the live log replication {current}; the operator only raises it"
-            ),
-        ));
-    }
 
     let mut idents = Vec::with_capacity(replicas as usize);
     for i in 0..replicas {
@@ -116,7 +108,7 @@ pub async fn reconcile_log_replication(
         })
         .await
         .map_err(|status| not_ready("LogReplicationChangeFailed", status.to_string()))?;
-    info!(from = current, to = desired, "Raised log replication");
+    info!(from = current, to = desired, "Changed log replication");
     *observed = Some(desired);
     Ok(())
 }
