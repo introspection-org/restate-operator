@@ -44,7 +44,7 @@ pub struct RestateClusterSpec {
 }
 
 /// Cluster-wide configuration options
-#[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema)]
+#[derive(Deserialize, Serialize, Clone, Default, Debug, KubeSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Cluster {
     /// Whether the operator should automatically provision the cluster.
@@ -52,6 +52,13 @@ pub struct Cluster {
     /// Defaults to false for backwards compatibility.
     #[serde(default)]
     pub auto_provision: bool,
+    /// logReplication is the number of nodes each log record is replicated to. It is passed to
+    /// ProvisionCluster, and on a running cluster the operator raises the live value to it once every
+    /// node is ready and there are at least 2 * logReplication - 1 log-server nodes. It is allowed to
+    /// increase but not decrease. If unset, the operator leaves log replication alone.
+    #[schemars(range(min = 1, max = 255))]
+    #[x_kube(validation = Rule::new("self >= oldSelf").message("logReplication cannot be decreased"))]
+    pub log_replication: Option<i32>,
 }
 
 // Hoisted from the derived implementation so that we can restrict names to be valid namespace names
@@ -386,6 +393,18 @@ pub struct RestateClusterStatus {
     /// This is set to true after successful provisioning to avoid repeated provisioning attempts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provisioned: Option<bool>,
+    /// Cluster configuration the operator last read from the running cluster.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed: Option<RestateClusterObserved>,
+}
+
+/// Cluster configuration as read from the running cluster.
+#[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RestateClusterObserved {
+    /// Number of nodes each log record is replicated to, read only while spec.cluster.logReplication
+    /// is set.
+    pub log_replication: Option<i32>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema, PartialEq, Eq)]

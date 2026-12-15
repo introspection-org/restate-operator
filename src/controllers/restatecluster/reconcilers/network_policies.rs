@@ -458,10 +458,10 @@ pub async fn reconcile_network_policies(
     )
     .await?;
 
-    // Allow operator access to Restate nodes if auto_provision is enabled as the operator will reach
-    // out to the Restate nodes via grpc on port 5122.
+    // Allow operator access to Restate nodes if auto_provision or log_replication is set as the
+    // operator will reach out to the Restate nodes via grpc on port 5122.
     let allow_operator_access_to_node = cluster
-        .map(|cluster| cluster.auto_provision)
+        .map(|cluster| cluster.auto_provision || cluster.log_replication.is_some())
         .unwrap_or(false);
 
     // Start with the cluster's own pods as peers (for inter-node communication)

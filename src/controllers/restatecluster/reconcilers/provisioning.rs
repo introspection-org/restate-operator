@@ -110,7 +110,11 @@ pub async fn is_pod_running(pod_api: &Api<Pod>, pod_name: &str) -> Result<bool, 
 
 /// Runs the gRPC provisioning call against the restate-0 pod.
 /// Returns Ok(()) if provisioning succeeded or if the cluster was already provisioned.
-pub async fn run_provisioning(namespace: &str, cluster_dns: &str) -> Result<(), Error> {
+pub async fn run_provisioning(
+    namespace: &str,
+    cluster_dns: &str,
+    log_replication: Option<i32>,
+) -> Result<(), Error> {
     use node_ctl_svc::ProvisionClusterRequest;
     use node_ctl_svc::node_ctl_svc_client::NodeCtlSvcClient;
     use tonic::transport::Channel;
@@ -132,13 +136,15 @@ pub async fn run_provisioning(namespace: &str, cluster_dns: &str) -> Result<(), 
     // Create the client
     let mut client = NodeCtlSvcClient::new(channel);
 
-    // Create the provisioning request with default values
+    // Create the provisioning request with default values, apart from any log replication set
     let request = ProvisionClusterRequest {
         dry_run: false,
         num_partitions: None,
         partition_replication: None,
         log_provider: None,
-        log_replication: None,
+        log_replication: log_replication.map(|r| node_ctl_svc::ReplicationProperty {
+            replication_property: r.to_string(),
+        }),
         target_nodeset_size: None,
     };
 

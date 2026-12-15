@@ -51,6 +51,20 @@ spec:
                       When enabled, the operator will call the Restate gRPC ProvisionCluster API after pods are running.
                       Defaults to false for backwards compatibility.
                     type: boolean
+                  logReplication:
+                    description: |-
+                      logReplication is the number of nodes each log record is replicated to. It is passed to
+                      ProvisionCluster, and on a running cluster the operator raises the live value to it once every
+                      node is ready and there are at least 2 * logReplication - 1 log-server nodes. It is allowed to
+                      increase but not decrease. If unset, the operator leaves log replication alone.
+                    format: int32
+                    maximum: 255.0
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - message: logReplication cannot be decreased
+                      rule: self >= oldSelf
                 type: object
               clusterName:
                 description: clusterName sets the RESTATE_CLUSTER_NAME environment variable. Defaults to the object name.
@@ -3906,6 +3920,18 @@ spec:
                   type: object
                 nullable: true
                 type: array
+              observed:
+                description: Cluster configuration the operator last read from the running cluster.
+                nullable: true
+                properties:
+                  logReplication:
+                    description: |-
+                      Number of nodes each log record is replicated to, read only while spec.cluster.logReplication
+                      is set.
+                    format: int32
+                    nullable: true
+                    type: integer
+                type: object
               provisioned:
                 description: |-
                   Whether the cluster has been provisioned by the operator.

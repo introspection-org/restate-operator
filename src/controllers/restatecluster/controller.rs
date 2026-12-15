@@ -46,7 +46,8 @@ use crate::resources::azureidentities::{
 use crate::resources::iampolicymembers::IAMPolicyMember;
 use crate::resources::podidentityassociations::PodIdentityAssociation;
 use crate::resources::restateclusters::{
-    RESTATE_CLUSTER_FINALIZER, RestateCluster, RestateClusterCondition, RestateClusterStatus,
+    RESTATE_CLUSTER_FINALIZER, RestateCluster, RestateClusterCondition, RestateClusterObserved,
+    RestateClusterStatus,
 };
 use crate::resources::secretproviderclasses::SecretProviderClass;
 use crate::resources::securitygrouppolicies::SecurityGroupPolicy;
@@ -56,6 +57,7 @@ use super::reconcilers::azure::{
     AzureWorkloadIdentityConfig, CANARY_JOB_NAME as AZURE_CANARY_JOB_NAME,
 };
 use super::reconcilers::compute::reconcile_compute;
+use super::reconcilers::log_replication::reconcile_log_replication;
 use super::reconcilers::network_policies::reconcile_network_policies;
 use super::reconcilers::object_meta;
 use super::reconcilers::signing_key::reconcile_signing_key;
@@ -185,7 +187,12 @@ fn error_policy<K, C>(_rc: Arc<K>, _error: &Error, _ctx: C) -> Action {
 
 impl RestateCluster {
     // Reconcile (for non-finalizer related changes)
-    async fn reconcile(&self, ctx: Arc<Context>, name: &str) -> Result<()> {
+    async fn reconcile(
+        &self,
+        ctx: Arc<Context>,
+        name: &str,
+        observed_log_replication: &mut Option<i32>,
+    ) -> Result<()> {
         let client = ctx.client.clone();
         let nss: Api<Namespace> = Api::all(client.clone());
 
@@ -264,6 +271,18 @@ impl RestateCluster {
         )
         .await?;
 
+        // reconcile_compute returns Ok only once every pod of the StatefulSet is ready
+        if let Some(desired) = self.spec.cluster.as_ref().and_then(|c| c.log_replication) {
+            reconcile_log_replication(
+                name,
+                &ctx.cluster_dns,
+                self.spec.compute.replicas.unwrap_or(1),
+                desired,
+                observed_log_replication,
+            )
+            .await?;
+        }
+
         Ok(())
     }
 
@@ -321,6 +340,7 @@ impl RestateCluster {
                 conditions: Some(conditions),
                 reconciliation: Some(ReconciliationState::Disabled),
                 provisioned: self.status.as_ref().and_then(|s| s.provisioned),
+                observed: self.status.as_ref().and_then(|s| s.observed.clone()),
             }
         }));
         let ps = PatchParams::apply("restate-operator").force();
@@ -336,8 +356,12 @@ impl RestateCluster {
 
         // Track whether we should set provisioned = true in status
         let mut set_provisioned = false;
+        let mut observed_log_replication = None;
 
-        let (result, message, reason, status) = match self.reconcile(ctx, &name).await {
+        let (result, message, reason, status) = match self
+            .reconcile(ctx, &name, &mut observed_log_replication)
+            .await
+        {
             Ok(()) => {
                 // If no events were received, check back every 5 minutes
                 let action = Action::requeue(Duration::from_secs(5 * 60));
@@ -434,6 +458,21 @@ impl RestateCluster {
         } else {
             self.status.as_ref().and_then(|s| s.provisioned)
         };
+        // Keep the last value read when this pass read none, while the spec asks for one
+        let observed = match observed_log_replication {
+            Some(log_replication) => Some(RestateClusterObserved {
+                log_replication: Some(log_replication),
+            }),
+            None if self
+                .spec
+                .cluster
+                .as_ref()
+                .is_some_and(|c| c.log_replication.is_some()) =>
+            {
+                self.status.as_ref().and_then(|s| s.observed.clone())
+            }
+            None => None,
+        };
         let new_status = Patch::Apply(json!({
             "apiVersion": "restate.dev/v1",
             "kind": "RestateCluster",
@@ -446,6 +485,7 @@ impl RestateCluster {
                     &ready_status,
                 )),
                 provisioned,
+                observed,
             }
         }));
         let ps = PatchParams::apply("restate-operator").force();
@@ -936,6 +976,7 @@ mod tests {
                 ..Default::default()
             }]),
             provisioned: Some(true),
+            observed: None,
             reconciliation: None,
         });
         assert_eq!(passed(vec![first, status_written]).await, vec!["1"]);
