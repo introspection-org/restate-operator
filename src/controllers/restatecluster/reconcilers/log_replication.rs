@@ -39,8 +39,13 @@ pub async fn reconcile_log_replication(
     desired: i32,
     observed: &mut Option<i32>,
 ) -> Result<(), Error> {
-    let mut cluster_ctrl =
-        ClusterCtrlSvcClient::new(connect(&node_endpoint(namespace, cluster_dns, 0)).await?);
+    let mut cluster_ctrl = ClusterCtrlSvcClient::new(
+        connect(
+            "LogReplicationUnreadable",
+            &node_endpoint(namespace, cluster_dns, 0),
+        )
+        .await?,
+    );
     let mut config = cluster_ctrl
         .get_cluster_configuration(GetClusterConfigurationRequest {})
         .await
@@ -82,7 +87,7 @@ pub async fn reconcile_log_replication(
     let mut idents = Vec::with_capacity(replicas as usize);
     for i in 0..replicas {
         let endpoint = node_endpoint(namespace, cluster_dns, i);
-        let ident = NodeCtlSvcClient::new(connect(&endpoint).await?)
+        let ident = NodeCtlSvcClient::new(connect("LogReplicationChangeBlocked", &endpoint).await?)
             .get_ident(())
             .await
             .map_err(|status| {
@@ -173,14 +178,14 @@ fn node_endpoint(namespace: &str, cluster_dns: &str, ordinal: i32) -> String {
     format!("http://restate-{ordinal}.restate-cluster.{namespace}.svc.{cluster_dns}:5122")
 }
 
-async fn connect(endpoint: &str) -> Result<Channel, Error> {
+async fn connect(reason: &str, endpoint: &str) -> Result<Channel, Error> {
     Channel::from_shared(endpoint.to_owned())
-        .map_err(|e| not_ready("LogReplicationUnreadable", format!("{endpoint}: {e}")))?
+        .map_err(|e| not_ready(reason, format!("{endpoint}: {e}")))?
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .connect()
         .await
-        .map_err(|e| not_ready("LogReplicationUnreadable", format!("{endpoint}: {e}")))
+        .map_err(|e| not_ready(reason, format!("{endpoint}: {e}")))
 }
 
 fn not_ready(reason: &str, message: String) -> Error {
