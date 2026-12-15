@@ -356,7 +356,18 @@ impl RestateCluster {
 
         // Track whether we should set provisioned = true in status
         let mut set_provisioned = false;
-        let mut observed_log_replication = None;
+        // Start from the last value read, so a pass that reads none keeps it while the spec asks for one
+        let mut observed_log_replication = self
+            .status
+            .as_ref()
+            .and_then(|s| s.observed.as_ref())
+            .and_then(|o| o.log_replication)
+            .filter(|_| {
+                self.spec
+                    .cluster
+                    .as_ref()
+                    .is_some_and(|c| c.log_replication.is_some())
+            });
 
         let (result, message, reason, status) = match self
             .reconcile(ctx, &name, &mut observed_log_replication)
@@ -458,21 +469,9 @@ impl RestateCluster {
         } else {
             self.status.as_ref().and_then(|s| s.provisioned)
         };
-        // Keep the last value read when this pass read none, while the spec asks for one
-        let observed = match observed_log_replication {
-            Some(log_replication) => Some(RestateClusterObserved {
-                log_replication: Some(log_replication),
-            }),
-            None if self
-                .spec
-                .cluster
-                .as_ref()
-                .is_some_and(|c| c.log_replication.is_some()) =>
-            {
-                self.status.as_ref().and_then(|s| s.observed.clone())
-            }
-            None => None,
-        };
+        let observed = observed_log_replication.map(|log_replication| RestateClusterObserved {
+            log_replication: Some(log_replication),
+        });
         let new_status = Patch::Apply(json!({
             "apiVersion": "restate.dev/v1",
             "kind": "RestateCluster",

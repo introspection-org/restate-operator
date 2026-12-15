@@ -11,7 +11,7 @@ use node_ctl_svc::{
     node_ctl_svc_client::NodeCtlSvcClient,
 };
 
-pub mod cluster_ctrl {
+mod cluster_ctrl {
     tonic::include_proto!("restate.cluster_ctrl");
 }
 
@@ -84,7 +84,7 @@ pub async fn reconcile_log_replication(
         return Ok(());
     }
 
-    let mut idents = Vec::with_capacity(replicas as usize);
+    let mut idents = Vec::new();
     for i in 0..replicas {
         let endpoint = node_endpoint(namespace, cluster_dns, i);
         let ident = NodeCtlSvcClient::new(connect("LogReplicationChangeBlocked", &endpoint).await?)
@@ -153,10 +153,10 @@ fn check_change_safe(idents: &[IdentResponse], desired: i32) -> Result<(), Strin
         }
         log_servers += 1;
     }
-    if log_servers < 2 * desired - 1 {
+    let needed = 2 * desired - 1;
+    if log_servers < needed {
         return Err(format!(
-            "{log_servers} log-servers; log replication {desired} needs at least {}",
-            2 * desired - 1
+            "{log_servers} log-servers; log replication {desired} needs at least {needed}"
         ));
     }
     Ok(())
