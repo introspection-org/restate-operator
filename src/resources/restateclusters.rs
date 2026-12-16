@@ -31,7 +31,8 @@ pub static RESTATE_CLUSTER_FINALIZER: &str = "clusters.restate.dev";
 #[kube(status = "RestateClusterStatus", shortname = "rsc")]
 #[serde(rename_all = "camelCase")]
 // Covers provisioning, which passes logReplication to the cluster before any node can be asked,
-// and removing nodes, which must follow lowering log replication.
+// and removing nodes, which must follow lowering log replication. Unset replicas counts as 1, as
+// the operator defaults it.
 #[x_kube(validation = Rule::new(
     "!has(self.cluster) || !has(self.cluster.logReplication) || 2 * self.cluster.logReplication - 1 <= (has(self.compute.replicas) ? self.compute.replicas : 1)"
 ).message("spec.compute.replicas must be at least 2 * spec.cluster.logReplication - 1"))]

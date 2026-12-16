@@ -26,6 +26,7 @@ async fn connect_node(endpoint: &str) -> Result<tonic::transport::Channel, Strin
 
 pub const LOG_REPLICATION_SYNCED_CONDITION: &str = "LogReplicationSynced";
 
+const CHANGE_BLOCKED: &str = "LogReplicationChangeBlocked";
 const LOG_SERVER_ROLE: &str = "log-server";
 const READ_WRITE: &str = "read-write";
 
@@ -59,7 +60,11 @@ impl LogReplicationOutcome {
 
     /// A change is waiting on the nodes, so check again sooner than the default requeue.
     pub fn held(&self) -> bool {
-        self.reason == "LogReplicationChangeBlocked"
+        self.reason == CHANGE_BLOCKED
+    }
+
+    fn blocked(observed: Option<i32>, message: String) -> Self {
+        Self::new(observed, "False", CHANGE_BLOCKED, message)
     }
 }
 
@@ -142,44 +147,39 @@ pub async fn reconcile_log_replication(
         );
     }
 
-    let mut idents = Vec::new();
-    for i in 0..replicas {
+    // The nodes answer independently, so ask them all at once; the lowest ordinal's error is reported
+    let answers = futures::future::join_all((0..replicas).map(|i| async move {
         let endpoint = node_endpoint(namespace, cluster_dns, i);
         let ident = match connect_node(&endpoint).await {
             Ok(channel) => NodeCtlSvcClient::new(channel).get_ident(()).await,
             Err(e) => Err(tonic::Status::unavailable(e)),
         };
-        match ident {
-            Ok(ident) => idents.push(ident.into_inner()),
-            Err(status) => {
-                let message = format!("GetIdent on {endpoint}: {status}");
-                return match desired {
-                    Some(_) => LogReplicationOutcome::new(
-                        observed,
-                        "False",
-                        "LogReplicationChangeBlocked",
-                        message,
-                    ),
-                    None => LogReplicationOutcome {
-                        observed,
-                        ..unknown(message)
-                    },
-                };
-            }
+        ident
+            .map(tonic::Response::into_inner)
+            .map_err(|status| format!("GetIdent on {endpoint}: {status}"))
+    }))
+    .await;
+    let idents = match answers.into_iter().collect::<Result<Vec<_>, _>>() {
+        Ok(idents) => idents,
+        Err(message) if desired.is_some() => {
+            return LogReplicationOutcome::blocked(observed, message);
         }
-    }
+        Err(message) => {
+            return LogReplicationOutcome::new(
+                observed,
+                "Unknown",
+                "LogReplicationUnreadable",
+                message,
+            );
+        }
+    };
 
     let Some(desired) = desired else {
         return compare_with_safe_maximum(&idents, current);
     };
 
     if let Err(reason) = check_change_safe(&idents, desired) {
-        return LogReplicationOutcome::new(
-            observed,
-            "False",
-            "LogReplicationChangeBlocked",
-            reason,
-        );
+        return LogReplicationOutcome::blocked(observed, reason);
     }
 
     provider.replication_property = Some(ReplicationProperty {
