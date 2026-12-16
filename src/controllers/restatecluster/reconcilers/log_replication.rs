@@ -75,9 +75,9 @@ impl LogReplicationOutcome {
 }
 
 /// Reads the cluster's log replication on every pass. With `desired` set, raises or lowers it to
-/// `desired` when that is safe; with it unset, reports how the live value compares with the highest value
-/// the 2R-1 rule allows for the cluster's log-servers, and changes nothing. Call only once every
-/// pod of the StatefulSet is ready.
+/// `desired` when that is safe; with it unset, reports how the live value compares with the highest
+/// value the 2R-1 rule allows for the cluster's log-servers, and changes nothing. Call only once
+/// every pod of the StatefulSet is ready.
 ///
 /// Restate needs only R writable log-servers to take a replication of R. The operator holds a
 /// change to at least 2R-1 log-servers, every one alive, ready, and read-write where the server
