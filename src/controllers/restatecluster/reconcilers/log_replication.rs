@@ -27,6 +27,7 @@ async fn connect_node(endpoint: &str) -> Result<tonic::transport::Channel, Strin
 pub const LOG_REPLICATION_SYNCED_CONDITION: &str = "LogReplicationSynced";
 
 const CHANGE_BLOCKED: &str = "LogReplicationChangeBlocked";
+const CHANGE_FAILED: &str = "LogReplicationChangeFailed";
 const LOG_SERVER_ROLE: &str = "log-server";
 const READ_WRITE: &str = "read-write";
 
@@ -58,9 +59,10 @@ impl LogReplicationOutcome {
         }
     }
 
-    /// A change is waiting on the nodes, so check again sooner than the default requeue.
+    /// A change is waiting on the nodes or failed to apply, so check again sooner than the default
+    /// requeue.
     pub fn held(&self) -> bool {
-        self.reason == CHANGE_BLOCKED
+        self.reason == CHANGE_BLOCKED || self.reason == CHANGE_FAILED
     }
 
     fn blocked(observed: Option<i32>, message: String) -> Self {
@@ -181,12 +183,7 @@ pub async fn reconcile_log_replication(
         })
         .await
     {
-        return LogReplicationOutcome::new(
-            observed,
-            "False",
-            "LogReplicationChangeFailed",
-            status.to_string(),
-        );
+        return LogReplicationOutcome::new(observed, "False", CHANGE_FAILED, status.to_string());
     }
     info!(from = current, to = desired, "Changed log replication");
     LogReplicationOutcome::new(

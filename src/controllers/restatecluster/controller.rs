@@ -442,15 +442,20 @@ impl RestateCluster {
         let ready = condition("Ready", status, reason, message);
         let ready_status = ready.status.clone();
 
-        // A pass that did not reach the log replication keeps what the last one found
+        // A pass that stopped before log replication says so rather than repeat a stale result
         let log_replication_synced = match &log_replication {
-            Some(outcome) => Some(condition(
+            Some(outcome) => condition(
                 LOG_REPLICATION_SYNCED_CONDITION,
                 outcome.status.into(),
                 outcome.reason.into(),
                 outcome.message.clone(),
-            )),
-            None => existing_condition(LOG_REPLICATION_SYNCED_CONDITION).cloned(),
+            ),
+            None => condition(
+                LOG_REPLICATION_SYNCED_CONDITION,
+                "Unknown".into(),
+                "LogReplicationNotEvaluated".into(),
+                "This reconcile stopped before log replication; see the Ready condition".into(),
+            ),
         };
 
         // Preserve the provisioned status from the existing status, or set it if we just provisioned
@@ -476,7 +481,7 @@ impl RestateCluster {
             "status": RestateClusterStatus {
                 // Replacing the whole list is what clears the `Reconciling` condition after
                 // a suspension.
-                conditions: Some(std::iter::once(ready).chain(log_replication_synced).collect()),
+                conditions: Some(vec![ready, log_replication_synced]),
                 reconciliation: Some(state_after_reconcile(
                     self.status.as_ref().and_then(|s| s.reconciliation),
                     &ready_status,
