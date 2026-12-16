@@ -2,9 +2,10 @@
 #
 # e2e driver for spec.cluster.logReplication. See restatedev/restate-operator#195.
 #
-# A three-node RestateCluster is provisioned at log replication 1, then raised
-# to 2 while an invocation is in flight. Each change is asserted on Restate's
-# own view, as the "Growing clusters" procedure verifies it
+# A three-node RestateCluster is provisioned at log replication 1, raised to 2
+# and lowered back to 1, each while an invocation is in flight. Each change is
+# asserted on Restate's own view, as the "Growing clusters" procedure verifies
+# a replication change
 # (https://docs.restate.dev/server/clusters#growing-clusters): the cluster
 # configuration from `restatectl config get`, and every log in
 # `restatectl logs list` at the new replication. Invocations through the
@@ -130,7 +131,7 @@ change_with_inflight() {
     || fail "the invocation in flight did not complete: $(cat "$INFLIGHT_FILE")"
 }
 
-# The API server rejects the manifest or patch; the message names the field.
+# The API server rejects the manifest; the message names the field.
 rejected() {
   local out
   if out="$("$@" 2>&1)"; then return 1; fi
@@ -257,24 +258,19 @@ step "Scenario: raise to 2 with an invocation in flight"
 change_with_inflight 2 raise
 
 # ===========================================================================
-step "Scenario: a decrease is rejected"
-if rejected kc patch restatecluster restate --type=merge \
-     -p '{"spec":{"cluster":{"logReplication":1}}}' --dry-run=server; then
-  pass "the API server rejected lowering log replication to 1"
-else
-  fail "the API server accepted lowering log replication to 1"
-fi
+step "Scenario: lower to 1 with an invocation in flight"
+change_with_inflight 1 lowering
 
 # ===========================================================================
 step "Scenario: with the field unset, status still reports Restate's value"
 kc patch restatecluster restate --type=json -p '[{"op":"remove","path":"/spec/cluster/logReplication"}]' >/dev/null
-if wait_until "LogReplicationAtSafeMaximum" 120 synced_reason_is LogReplicationAtSafeMaximum \
-   && [[ "$(observed)" == 2 ]]; then
-  pass "observed 2, at the safe maximum for three log-servers"
+if wait_until "LogReplicationBelowSafeMaximum" 120 synced_reason_is LogReplicationBelowSafeMaximum \
+   && [[ "$(observed)" == 1 ]]; then
+  pass "observed 1, below the safe maximum of 2 for three log-servers"
 else
   fail "observed '$(observed)', reason '$(synced_reason)'"
 fi
-config_is 2 && pass "Restate left at {node: 2}" || fail "Restate at $(config_log_replication)"
+config_is 1 && pass "Restate left at {node: 1}" || fail "Restate at $(config_log_replication)"
 
 # ===========================================================================
 e2e_results
