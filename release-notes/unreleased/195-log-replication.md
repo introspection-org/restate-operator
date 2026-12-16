@@ -30,9 +30,7 @@ cannot meet leaves logs sealed and refusing appends, even after the value is set
 `logReplication - 1` nodes down.
 
 Lowering log replication applies to segments created afterwards; earlier segments keep their
-copies and nodesets, and every node holding them is still needed to read them, so lowering does
-not make it safe to scale the StatefulSet down. It also does not unseal logs that an unsatisfiable
-value already sealed.
+copies and nodesets, so lowering does not make it safe to scale the StatefulSet down.
 
 ### Impact on Users
 - The operator now reaches each Restate node's port 5122 for every RestateCluster, to read log
