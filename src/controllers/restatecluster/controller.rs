@@ -189,12 +189,7 @@ fn error_policy<K, C>(_rc: Arc<K>, _error: &Error, _ctx: C) -> Action {
 
 impl RestateCluster {
     // Reconcile (for non-finalizer related changes)
-    async fn reconcile(
-        &self,
-        ctx: Arc<Context>,
-        name: &str,
-        log_replication: &mut Option<LogReplicationOutcome>,
-    ) -> Result<()> {
+    async fn reconcile(&self, ctx: Arc<Context>, name: &str) -> Result<LogReplicationOutcome> {
         let client = ctx.client.clone();
         let nss: Api<Namespace> = Api::all(client.clone());
 
@@ -267,17 +262,13 @@ impl RestateCluster {
         .await?;
 
         // reconcile_compute returns Ok only once every pod of the StatefulSet is ready
-        *log_replication = Some(
-            reconcile_log_replication(
-                name,
-                &ctx.cluster_dns,
-                self.spec.compute.replicas.unwrap_or(1),
-                self.spec.cluster.as_ref().and_then(|c| c.log_replication),
-            )
-            .await,
-        );
-
-        Ok(())
+        Ok(reconcile_log_replication(
+            name,
+            &ctx.cluster_dns,
+            self.spec.compute.replicas.unwrap_or(1),
+            self.spec.cluster.as_ref().and_then(|c| c.log_replication),
+        )
+        .await)
     }
 
     /// Note the suspension in the status, and leave everything else alone.
@@ -352,19 +343,16 @@ impl RestateCluster {
         let mut set_provisioned = false;
         let mut log_replication = None;
 
-        let reconciled = self.reconcile(ctx, &name, &mut log_replication).await;
-        let (result, message, reason, status) = match reconciled {
-            Ok(()) => {
+        let (result, message, reason, status) = match self.reconcile(ctx, &name).await {
+            Ok(outcome) => {
                 // If no events were received, check back every 5 minutes, or sooner while a log
                 // replication change waits on the nodes
-                let action = if log_replication
-                    .as_ref()
-                    .is_some_and(LogReplicationOutcome::held)
-                {
+                let action = if outcome.held() {
                     Action::requeue(Duration::from_secs(30))
                 } else {
                     Action::requeue(Duration::from_secs(5 * 60))
                 };
+                log_replication = Some(outcome);
 
                 (
                     Ok(action),
@@ -426,7 +414,7 @@ impl RestateCluster {
             }
         };
 
-        let existing = |r#type: &str| {
+        let existing_condition = |r#type: &str| {
             self.status
                 .as_ref()
                 .and_then(|s| s.conditions.as_ref())
@@ -434,7 +422,7 @@ impl RestateCluster {
         };
         let now = k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(Utc::now());
         let condition = |r#type: &str, status: String, reason: String, message: String| {
-            let existing = existing(r#type);
+            let existing = existing_condition(r#type);
             RestateClusterCondition {
                 // update transition time if the status has at all changed
                 last_transition_time: Some(match existing {
@@ -462,7 +450,7 @@ impl RestateCluster {
                 outcome.reason.into(),
                 outcome.message.clone(),
             )),
-            None => existing(LOG_REPLICATION_SYNCED_CONDITION).cloned(),
+            None => existing_condition(LOG_REPLICATION_SYNCED_CONDITION).cloned(),
         };
 
         // Preserve the provisioned status from the existing status, or set it if we just provisioned
