@@ -65,7 +65,7 @@ all_logs_at() {
 node_id() { rctl nodes list | awk -v n="$1" '$3 == n { print $1 }' | head -n1; }
 
 greet_answers() {
-  curl -sSf "localhost:${INGRESS_PORT}/Greeter/greet" \
+  curl -sSf --max-time 10 "localhost:${INGRESS_PORT}/Greeter/greet" \
     -H 'content-type: application/json' -d '"probe"' 2>/dev/null | jq -e '.message' >/dev/null
 }
 
@@ -74,7 +74,7 @@ greet_answers() {
 INFLIGHT_FILE=""; INFLIGHT_PID=""
 start_inflight() {
   INFLIGHT_FILE="$(mktemp)"
-  curl -sS "localhost:${INGRESS_PORT}/Greeter/slowGreet" \
+  curl -sS --max-time $((INFLIGHT_SECONDS + 120)) "localhost:${INGRESS_PORT}/Greeter/slowGreet" \
     -H 'content-type: application/json' \
     -d "{\"name\":\"inflight\",\"delaySeconds\":${INFLIGHT_SECONDS}}" >"$INFLIGHT_FILE" 2>&1 &
   INFLIGHT_PID=$!
@@ -96,6 +96,38 @@ synced_at() { synced_reason_is LogReplicationSynced && [[ "$(observed)" == "$1" 
 
 set_log_replication() {
   kc patch restatecluster restate --type=merge -p "{\"spec\":{\"cluster\":{\"logReplication\":$1}}}" >/dev/null
+}
+
+set_storage_state() {
+  kc -n "$RESTATE_NS" exec restate-0 -- restatectl nodes set-storage-state \
+    --nodes "$1" --storage-state "$2" --yes >/dev/null || die "could not set $1 $2"
+}
+
+# Change log replication to N while an invocation is in flight, then assert
+# Restate's view, that Greeter answers, and that the invocation completed.
+# A node held read-only by the previous scenario is restored only once the
+# invocation is in flight, so the change it releases happens under it.
+HELD_NODE=""
+change_with_inflight() {
+  local n="$1" what="$2" start
+  start_inflight
+  set_log_replication "$n"
+  if [[ -n "$HELD_NODE" ]]; then set_storage_state "$HELD_NODE" read-write; HELD_NODE=""; fi
+  if wait_until "LogReplicationSynced at ${n}" 180 synced_at "$n" && config_is "$n"; then
+    pass "Restate reports log replication {node: ${n}}"
+  else
+    fail "reason '$(synced_reason)', Restate at $(config_log_replication)"
+  fi
+  start=$(date +%s)
+  if wait_until "every log at {node: ${n}}" 300 all_logs_at "$n"; then
+    pass "every log reconfigured to {node: ${n}} ($(( $(date +%s) - start ))s after the change)"
+  else
+    fail "logs not all at {node: ${n}}: $(rctl logs list)"
+  fi
+  greet_answers && pass "Greeter answers after the ${what}" || fail "Greeter does not answer after the ${what}"
+  inflight_completed \
+    && pass "the invocation in flight across the ${what} completed" \
+    || fail "the invocation in flight did not complete: $(cat "$INFLIGHT_FILE")"
 }
 
 # The API server rejects the manifest or patch; the message names the field.
@@ -164,7 +196,7 @@ if wait_until "Restate to report log replication 1" 180 config_is 1 \
    && wait_until "every log at {node: 1}" 180 all_logs_at 1; then
   pass "Restate provisioned at log replication 1, every log at {node: 1}"
 else
-  fail "Restate reports $(config_log_replication); logs: $(rctl logs list | grep -cE '^ *[0-9]+ ') listed"
+  fail "Restate reports $(config_log_replication); logs: $(rctl logs list)"
 fi
 wait_until "LogReplicationSynced at 1" 120 synced_at 1 \
   && pass "status reports observed 1, LogReplicationSynced" \
@@ -209,37 +241,20 @@ info "Restate server version: ${SERVER_VERSION}"
 if [[ "$(printf '%s\n' 1.8.2 "${SERVER_VERSION%%-*}" | sort -V | head -n1)" != 1.8.2 ]]; then
   warn "Restate ${SERVER_VERSION} reports no storage state through GetIdent; skipped"
 else
-  N2="$(node_id restate-2)"
-  rctl nodes set-storage-state --nodes "$N2" --storage-state read-only --yes >/dev/null
+  HELD_NODE="$(node_id restate-2)"
+  set_storage_state "$HELD_NODE" read-only
   set_log_replication 2
   if wait_until "LogReplicationChangeBlocked" 120 synced_reason_is LogReplicationChangeBlocked \
      && config_is 1; then
-    pass "the raise is held while ${N2} is read-only; Restate still at {node: 1}"
+    pass "the raise is held while ${HELD_NODE} is read-only; Restate still at {node: 1}"
   else
     fail "reason '$(synced_reason)', Restate at $(config_log_replication)"
   fi
-  rctl nodes set-storage-state --nodes "$N2" --storage-state read-write --yes >/dev/null
 fi
 
 # ===========================================================================
 step "Scenario: raise to 2 with an invocation in flight"
-start_inflight
-set_log_replication 2
-if wait_until "LogReplicationSynced at 2" 180 synced_at 2 && config_is 2; then
-  pass "Restate reports log replication {node: 2}"
-else
-  fail "reason '$(synced_reason)', Restate at $(config_log_replication)"
-fi
-start=$(date +%s)
-if wait_until "every log at {node: 2}" 300 all_logs_at 2; then
-  pass "every log reconfigured to {node: 2} ($(( $(date +%s) - start ))s after the change)"
-else
-  fail "logs not all at {node: 2}: $(rctl logs list)"
-fi
-greet_answers && pass "Greeter answers after the raise" || fail "Greeter does not answer after the raise"
-inflight_completed \
-  && pass "the invocation in flight across the raise completed" \
-  || fail "the invocation in flight did not complete: $(cat "$INFLIGHT_FILE")"
+change_with_inflight 2 raise
 
 # ===========================================================================
 step "Scenario: a decrease is rejected"
