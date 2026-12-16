@@ -1,11 +1,7 @@
-use std::time::Duration;
-
-use tonic::transport::Channel;
 use tracing::info;
 
 // The generated cluster_ctrl code refers to its sibling package as super::node_ctl_svc
-use super::provisioning::node_ctl_svc;
-use crate::Error;
+use super::provisioning::{node_channel, node_ctl_svc, node_endpoint};
 use node_ctl_svc::{
     IdentResponse, LogServerStatus, NodeStatus, ReplicationProperty,
     node_ctl_svc_client::NodeCtlSvcClient,
@@ -20,116 +16,208 @@ use cluster_ctrl::{
     cluster_ctrl_svc_client::ClusterCtrlSvcClient,
 };
 
+async fn connect_node(endpoint: &str) -> Result<tonic::transport::Channel, String> {
+    node_channel(endpoint)
+        .map_err(|e| e.to_string())?
+        .connect()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub const LOG_REPLICATION_SYNCED_CONDITION: &str = "LogReplicationSynced";
+
 const LOG_SERVER_ROLE: &str = "log-server";
 const READ_WRITE: &str = "read-write";
 
-/// Reads the cluster's log replication into `observed`, and changes it to `desired` when that is
-/// safe. Call only once every pod of the StatefulSet is ready.
+/// What a pass read and decided, for `status.observed.logReplication` and the
+/// `LogReplicationSynced` condition. It never touches `Ready`, so a held change does not stop the
+/// cluster serving or RestateDeployments registering against it.
+pub struct LogReplicationOutcome {
+    /// The live log replication, the default for new log segments; None if it could not be read
+    /// or is not a node count.
+    pub observed: Option<i32>,
+    /// "True", "False" or "Unknown"
+    pub status: &'static str,
+    pub reason: &'static str,
+    pub message: String,
+}
+
+impl LogReplicationOutcome {
+    fn new(
+        observed: Option<i32>,
+        status: &'static str,
+        reason: &'static str,
+        message: String,
+    ) -> Self {
+        Self {
+            observed,
+            status,
+            reason,
+            message,
+        }
+    }
+
+    /// A change is waiting on the nodes, so check again sooner than the default requeue.
+    pub fn held(&self) -> bool {
+        self.reason == "LogReplicationChangeBlocked"
+    }
+}
+
+/// Reads the cluster's log replication on every pass. With `desired` set, raises or lowers it to
+/// `desired` when that is safe; with it unset, reports how the live value compares with the highest value
+/// the 2R-1 rule allows for the cluster's log-servers, and changes nothing. Call only once every
+/// pod of the StatefulSet is ready.
 ///
-/// Restate's SetClusterConfiguration stores any replication without checking it can be met. Once
-/// stored, each log's tail segment is sealed and a new one is created with the new replication; if
-/// too few log-servers are writable for it, the new segment cannot be created and the log stays
-/// sealed, refusing appends. So the change is held until every node is alive, every log-server is
-/// ready (and read-write, where the server reports it), all nodes run the same Restate version, and
-/// there are at least 2 * desired - 1 log-servers.
+/// Restate needs only R writable log-servers to take a replication of R. The operator holds a
+/// change to at least 2R-1 log-servers, every one alive, ready, and read-write where the server
+/// reports it (from v1.8.2), so the logs keep R copies with R-1 nodes down. The check matters
+/// because SetClusterConfiguration stores any replication without checking it can be met: once
+/// stored, each log's tail segment is sealed and a new one is created with the new replication,
+/// and if too few log-servers are writable the new segment cannot be created and the log stays
+/// sealed, refusing appends, even after the value is set back.
 pub async fn reconcile_log_replication(
     namespace: &str,
     cluster_dns: &str,
     replicas: i32,
-    desired: i32,
-    observed: &mut Option<i32>,
-) -> Result<(), Error> {
-    let mut cluster_ctrl = ClusterCtrlSvcClient::new(
-        connect(
-            "LogReplicationUnreadable",
-            &node_endpoint(namespace, cluster_dns, 0),
-        )
-        .await?,
-    );
-    let mut config = cluster_ctrl
+    desired: Option<i32>,
+) -> LogReplicationOutcome {
+    let unknown = |message: String| {
+        LogReplicationOutcome::new(None, "Unknown", "LogReplicationUnreadable", message)
+    };
+
+    let endpoint = node_endpoint(namespace, cluster_dns, 0);
+    let mut cluster_ctrl = match connect_node(&endpoint).await {
+        Ok(channel) => ClusterCtrlSvcClient::new(channel),
+        Err(e) => return unknown(format!("{endpoint}: {e}")),
+    };
+    let mut config = match cluster_ctrl
         .get_cluster_configuration(GetClusterConfigurationRequest {})
         .await
-        .map_err(|status| not_ready("LogReplicationUnreadable", status.to_string()))?
-        .into_inner()
-        .cluster_configuration
-        .ok_or_else(|| {
-            not_ready(
-                "LogReplicationUnreadable",
-                "no cluster configuration".into(),
-            )
-        })?;
-    let provider = config.bifrost_provider.as_mut().ok_or_else(|| {
-        not_ready(
-            "LogReplicationUnreadable",
-            "no Bifrost provider configured".into(),
-        )
-    })?;
+    {
+        Ok(response) => match response.into_inner().cluster_configuration {
+            Some(config) => config,
+            None => return unknown("no cluster configuration".into()),
+        },
+        Err(status) => return unknown(status.to_string()),
+    };
+    let Some(provider) = config.bifrost_provider.as_mut() else {
+        return unknown("no Bifrost provider configured".into());
+    };
     let live = provider
         .replication_property
         .as_ref()
         .map(|r| r.replication_property.as_str())
         .unwrap_or_default();
-    let current = node_replication(live).ok_or_else(|| {
-        not_ready(
+    let Some(current) = node_replication(live) else {
+        return LogReplicationOutcome::new(
+            None,
+            "False",
             "LogReplicationUnmanaged",
             format!(
                 "Live log replication '{live}' of provider '{}' is not a node count; the operator manages only node-scope replication",
                 provider.provider
             ),
-        )
-    })?;
-    *observed = Some(current);
+        );
+    };
+    let observed = Some(current);
 
-    if desired == current {
-        return Ok(());
+    if desired == Some(current) {
+        return LogReplicationOutcome::new(
+            observed,
+            "True",
+            "LogReplicationSynced",
+            format!("Log replication is {current}"),
+        );
     }
 
     let mut idents = Vec::new();
     for i in 0..replicas {
         let endpoint = node_endpoint(namespace, cluster_dns, i);
-        let ident = NodeCtlSvcClient::new(connect("LogReplicationChangeBlocked", &endpoint).await?)
-            .get_ident(())
-            .await
-            .map_err(|status| {
-                not_ready(
-                    "LogReplicationChangeBlocked",
-                    format!("GetIdent on {endpoint}: {status}"),
-                )
-            })?
-            .into_inner();
-        idents.push(ident);
+        let ident = match connect_node(&endpoint).await {
+            Ok(channel) => NodeCtlSvcClient::new(channel).get_ident(()).await,
+            Err(e) => Err(tonic::Status::unavailable(e)),
+        };
+        match ident {
+            Ok(ident) => idents.push(ident.into_inner()),
+            Err(status) => {
+                let message = format!("GetIdent on {endpoint}: {status}");
+                return match desired {
+                    Some(_) => LogReplicationOutcome::new(
+                        observed,
+                        "False",
+                        "LogReplicationChangeBlocked",
+                        message,
+                    ),
+                    None => LogReplicationOutcome {
+                        observed,
+                        ..unknown(message)
+                    },
+                };
+            }
+        }
     }
-    check_change_safe(&idents, desired)
-        .map_err(|reason| not_ready("LogReplicationChangeBlocked", reason))?;
+
+    let Some(desired) = desired else {
+        return compare_with_safe_maximum(&idents, current);
+    };
+
+    if let Err(reason) = check_change_safe(&idents, desired) {
+        return LogReplicationOutcome::new(
+            observed,
+            "False",
+            "LogReplicationChangeBlocked",
+            reason,
+        );
+    }
 
     provider.replication_property = Some(ReplicationProperty {
         replication_property: desired.to_string(),
     });
     // Unset leaves partition replication unchanged; sending back the value read would pin it.
     config.partition_replication = None;
-    cluster_ctrl
+    if let Err(status) = cluster_ctrl
         .set_cluster_configuration(SetClusterConfigurationRequest {
             cluster_configuration: Some(config),
         })
         .await
-        .map_err(|status| not_ready("LogReplicationChangeFailed", status.to_string()))?;
+    {
+        return LogReplicationOutcome::new(
+            observed,
+            "False",
+            "LogReplicationChangeFailed",
+            status.to_string(),
+        );
+    }
     info!(from = current, to = desired, "Changed log replication");
-    *observed = Some(desired);
-    Ok(())
+    LogReplicationOutcome::new(
+        Some(desired),
+        "True",
+        "LogReplicationSynced",
+        format!("Log replication is {desired}"),
+    )
+}
+
+/// With spec.cluster.logReplication unset, reports how the live value compares with the highest
+/// value the 2R-1 rule allows for the cluster's log-servers.
+fn compare_with_safe_maximum(idents: &[IdentResponse], current: i32) -> LogReplicationOutcome {
+    let log_servers = idents
+        .iter()
+        .filter(|i| i.roles.iter().any(|r| r == LOG_SERVER_ROLE))
+        .count() as i32;
+    let maximum = (log_servers + 1) / 2;
+    let message = format!(
+        "Log replication is {current}; {log_servers} log-servers allow up to {maximum} under the 2R-1 rule"
+    );
+    let (status, reason) = match current.cmp(&maximum) {
+        std::cmp::Ordering::Equal => ("True", "LogReplicationAtSafeMaximum"),
+        std::cmp::Ordering::Less => ("False", "LogReplicationBelowSafeMaximum"),
+        std::cmp::Ordering::Greater => ("False", "LogReplicationAboveSafeMaximum"),
+    };
+    LogReplicationOutcome::new(Some(current), status, reason, message)
 }
 
 /// Returns why changing log replication to `desired` is unsafe, given every node's GetIdent.
 fn check_change_safe(idents: &[IdentResponse], desired: i32) -> Result<(), String> {
-    // Servers older than v1.8.2 report an empty version, so a rollout from one is caught too.
-    if let Some(other) = idents
-        .iter()
-        .find(|i| i.restate_version != idents[0].restate_version)
-    {
-        return Err(format!(
-            "nodes run different Restate versions ('{}' and '{}')",
-            idents[0].restate_version, other.restate_version
-        ));
-    }
     let mut log_servers = 0;
     for (i, ident) in idents.iter().enumerate() {
         if ident.status() != NodeStatus::Alive {
@@ -144,7 +232,7 @@ fn check_change_safe(idents: &[IdentResponse], desired: i32) -> Result<(), Strin
                 ident.log_server_status()
             ));
         }
-        // storage_state is reported from v1.8.2
+        // storage_state is reported from v1.8.2, which also reports restate_version
         if !ident.restate_version.is_empty() && ident.storage_state.as_deref() != Some(READ_WRITE) {
             return Err(format!(
                 "log-server restate-{i} storage state is {:?}, not {READ_WRITE}",
@@ -174,28 +262,6 @@ fn node_replication(property: &str) -> Option<i32> {
         .ok()
 }
 
-fn node_endpoint(namespace: &str, cluster_dns: &str, ordinal: i32) -> String {
-    format!("http://restate-{ordinal}.restate-cluster.{namespace}.svc.{cluster_dns}:5122")
-}
-
-async fn connect(reason: &str, endpoint: &str) -> Result<Channel, Error> {
-    Channel::from_shared(endpoint.to_owned())
-        .map_err(|e| not_ready(reason, format!("{endpoint}: {e}")))?
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .connect()
-        .await
-        .map_err(|e| not_ready(reason, format!("{endpoint}: {e}")))
-}
-
-fn not_ready(reason: &str, message: String) -> Error {
-    Error::NotReady {
-        reason: reason.into(),
-        message,
-        requeue_after: Some(Duration::from_secs(30)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn raise_needs_2r_minus_1_log_servers() {
+    fn change_needs_2r_minus_1_log_servers() {
         let three = vec![node("1.8.2", true, Some(READ_WRITE)); 3];
         assert!(check_change_safe(&three, 2).is_ok());
         assert!(
@@ -243,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn raise_needs_every_log_server_read_write_where_reported() {
+    fn change_needs_every_log_server_read_write_where_reported() {
         let mut nodes = vec![node("1.8.2", true, Some(READ_WRITE)); 3];
         nodes[1].storage_state = Some("read-only".into());
         assert!(
@@ -275,13 +341,23 @@ mod tests {
     }
 
     #[test]
-    fn raise_is_held_while_versions_differ() {
-        let mut nodes = vec![node("1.8.2", true, Some(READ_WRITE)); 3];
-        nodes[2] = node("", true, None);
-        assert!(
-            check_change_safe(&nodes, 2)
-                .unwrap_err()
-                .contains("different Restate versions")
+    fn unset_field_compares_with_the_2r_minus_1_maximum() {
+        let three = vec![node("", true, None); 3];
+        let below = compare_with_safe_maximum(&three, 1);
+        assert_eq!(
+            (below.status, below.reason),
+            ("False", "LogReplicationBelowSafeMaximum")
         );
+        let at = compare_with_safe_maximum(&three, 2);
+        assert_eq!(
+            (at.status, at.reason),
+            ("True", "LogReplicationAtSafeMaximum")
+        );
+        let above = compare_with_safe_maximum(&three, 3);
+        assert_eq!(
+            (above.status, above.reason),
+            ("False", "LogReplicationAboveSafeMaximum")
+        );
+        assert_eq!(above.observed, Some(3));
     }
 }

@@ -30,6 +30,11 @@ pub static RESTATE_CLUSTER_FINALIZER: &str = "clusters.restate.dev";
 )]
 #[kube(status = "RestateClusterStatus", shortname = "rsc")]
 #[serde(rename_all = "camelCase")]
+// Covers provisioning, which passes logReplication to the cluster before any node can be asked,
+// and removing nodes, which must follow lowering log replication.
+#[x_kube(validation = Rule::new(
+    "!has(self.cluster) || !has(self.cluster.logReplication) || 2 * self.cluster.logReplication - 1 <= (has(self.compute.replicas) ? self.compute.replicas : 1)"
+).message("spec.compute.replicas must be at least 2 * spec.cluster.logReplication - 1"))]
 pub struct RestateClusterSpec {
     /// clusterName sets the RESTATE_CLUSTER_NAME environment variable. Defaults to the object name.
     pub cluster_name: Option<String>,
@@ -52,10 +57,15 @@ pub struct Cluster {
     /// Defaults to false for backwards compatibility.
     #[serde(default)]
     pub auto_provision: bool,
-    /// logReplication is the number of nodes each log record is replicated to. It is passed to
-    /// ProvisionCluster, and on a running cluster the operator changes the live value to it once every
-    /// node is ready and there are at least 2 * logReplication - 1 log-server nodes. Lowering it does
-    /// not make a node safe to remove. If unset, the operator leaves log replication alone.
+    /// logReplication is the log replication for new log segments: the number of nodes each record
+    /// written from then on is copied to. It is passed to ProvisionCluster, and on a running cluster
+    /// the operator changes the live value to it once every node is ready and there are at least
+    /// 2 * logReplication - 1 log-server nodes, all read-write where the server reports it; Restate
+    /// itself needs only logReplication of them, and the margin keeps the logs writable with
+    /// logReplication - 1 nodes down. spec.compute.replicas must be at least
+    /// 2 * logReplication - 1. Lowering it does not make a node safe to remove: earlier segments
+    /// keep their replication and nodesets. If unset, the operator leaves log replication alone and
+    /// reports how it compares with that rule.
     #[schemars(range(min = 1, max = 255))]
     pub log_replication: Option<i32>,
 }
@@ -401,8 +411,8 @@ pub struct RestateClusterStatus {
 #[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RestateClusterObserved {
-    /// Number of nodes each log record is replicated to, read only while spec.cluster.logReplication
-    /// is set.
+    /// Log replication the running cluster applies to new log segments, read on each reconcile.
+    /// Earlier segments keep the replication they were written with.
     pub log_replication: Option<i32>,
 }
 

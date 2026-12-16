@@ -3,6 +3,7 @@ use std::time::Duration;
 use k8s_openapi::api::core::v1::{EnvVar, Pod};
 use kube::Api;
 use tonic::Code;
+use tonic::transport::{Channel, Endpoint};
 use tracing::{debug, info, warn};
 
 use crate::Error;
@@ -108,6 +109,20 @@ pub async fn is_pod_running(pod_api: &Api<Pod>, pod_name: &str) -> Result<bool, 
     }
 }
 
+/// The node port of a Restate pod, through the cluster's headless service.
+pub fn node_endpoint(namespace: &str, cluster_dns: &str, ordinal: i32) -> String {
+    format!("http://restate-{ordinal}.restate-cluster.{namespace}.svc.{cluster_dns}:5122")
+}
+
+/// A gRPC endpoint to a Restate node, with the operator's connect and request timeouts.
+pub fn node_channel(endpoint: &str) -> Result<Endpoint, impl std::fmt::Display> {
+    Channel::from_shared(endpoint.to_owned()).map(|endpoint| {
+        endpoint
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+    })
+}
+
 /// Runs the gRPC provisioning call against the restate-0 pod.
 /// Returns Ok(()) if provisioning succeeded or if the cluster was already provisioned.
 pub async fn run_provisioning(
@@ -117,18 +132,13 @@ pub async fn run_provisioning(
 ) -> Result<(), Error> {
     use node_ctl_svc::ProvisionClusterRequest;
     use node_ctl_svc::node_ctl_svc_client::NodeCtlSvcClient;
-    use tonic::transport::Channel;
 
-    // Build the endpoint to the restate-0 pod via the headless service
-    let endpoint = format!("http://restate-0.restate-cluster.{namespace}.svc.{cluster_dns}:5122");
+    let endpoint = node_endpoint(namespace, cluster_dns, 0);
 
     info!(endpoint = %endpoint, "Connecting to Restate node for provisioning");
 
-    // Create the gRPC channel
-    let channel = Channel::from_shared(endpoint.clone())
+    let channel = node_channel(&endpoint)
         .map_err(|e| Error::ProvisioningFailed(format!("Invalid endpoint URL: {e}")))?
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
         .connect()
         .await
         .map_err(|e| Error::ProvisioningFailed(format!("Failed to connect to {endpoint}: {e}")))?;
