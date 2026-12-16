@@ -68,6 +68,10 @@ impl LogReplicationOutcome {
     fn blocked(observed: Option<i32>, message: String) -> Self {
         Self::new(observed, "False", CHANGE_BLOCKED, message)
     }
+
+    fn unreadable(observed: Option<i32>, message: String) -> Self {
+        Self::new(observed, "Unknown", "LogReplicationUnreadable", message)
+    }
 }
 
 /// Reads the cluster's log replication on every pass. With `desired` set, raises or lowers it to
@@ -88,9 +92,7 @@ pub async fn reconcile_log_replication(
     replicas: i32,
     desired: Option<i32>,
 ) -> LogReplicationOutcome {
-    let unknown = |message: String| {
-        LogReplicationOutcome::new(None, "Unknown", "LogReplicationUnreadable", message)
-    };
+    let unknown = |message: String| LogReplicationOutcome::unreadable(None, message);
 
     let endpoint = node_endpoint(namespace, cluster_dns, 0);
     let mut cluster_ctrl = match connect_node(&endpoint).await {
@@ -151,12 +153,7 @@ pub async fn reconcile_log_replication(
                 return if desired.is_some() {
                     LogReplicationOutcome::blocked(observed, message)
                 } else {
-                    LogReplicationOutcome::new(
-                        observed,
-                        "Unknown",
-                        "LogReplicationUnreadable",
-                        message,
-                    )
+                    LogReplicationOutcome::unreadable(observed, message)
                 };
             }
         }
