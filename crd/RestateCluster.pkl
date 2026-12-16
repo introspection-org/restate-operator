@@ -63,10 +63,14 @@ class Cluster {
   /// Default if undefined: `false`
   autoProvision: Boolean?
 
-  /// logReplication is the number of nodes each log record is replicated to. It is passed to
-  /// ProvisionCluster, and on a running cluster the operator raises the live value to it once every node
-  /// is ready and there are at least 2 * logReplication - 1 log-server nodes. It is allowed to increase
-  /// but not decrease. If unset, the operator leaves log replication alone.
+  /// logReplication is the log replication for new log segments: the number of nodes each record written
+  /// from then on is copied to. It is passed to ProvisionCluster, and on a running cluster the operator
+  /// raises the live value to it once every node is ready and there are at least 2 * logReplication - 1
+  /// log-server nodes, all read-write where the server reports it; Restate itself needs only
+  /// logReplication of them, and the margin keeps the logs writable with logReplication - 1 nodes down.
+  /// spec.compute.replicas must be at least 2 * logReplication - 1. It is allowed to increase but not
+  /// decrease. If unset, the operator leaves log replication alone and reports how it compares with that
+  /// rule.
   logReplication: Int(isBetween(1.0, 255.0))?
 }
 
@@ -325,7 +329,7 @@ class Condition {
 
 /// Cluster configuration the operator last read from the running cluster.
 class Observed {
-  /// Number of nodes each log record is replicated to, read only while spec.cluster.logReplication is
-  /// set.
+  /// Log replication the running cluster applies to new log segments, read on each reconcile. Earlier
+  /// segments keep the replication they were written with.
   logReplication: Int?
 }

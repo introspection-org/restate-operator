@@ -170,6 +170,7 @@ uses, disable the built-in feature first — otherwise your value will be silent
 | Field | Type | Description |
 |---|---|---|
 | `autoProvision` | `boolean` | If `true`, the operator will automatically provision the cluster via gRPC after pods are running. Defaults to `false`. |
+| `logReplication` | `integer` | Log replication for new log segments, 1 to 255. Passed to provisioning, and raised on a running cluster once every node is ready and there are at least `2 * logReplication - 1` log-servers. Cannot be decreased, and `compute.replicas` must be at least `2 * logReplication - 1`. If unset, the operator changes nothing. See below. |
 
 > ⚠️ **Important**: When `cluster.autoProvision` is set to `true`, you **must** disable all other forms of cluster provisioning:
 > - Set `auto-provision = false` in `spec.config`, or set the `RESTATE_AUTO_PROVISION=false` environment variable
@@ -184,6 +185,13 @@ When enabled, the operator will:
 3. Set `status.provisioned = true` to avoid repeated provisioning attempts
 
 This feature is particularly useful for Raft-based metadata clusters where manual provisioning was previously required.
+
+On every reconcile the operator reads the cluster's log replication into `status.observed.logReplication` and reports it on the `LogReplicationSynced` condition; the `Ready` condition does not depend on it:
+
+- With `cluster.logReplication` set, the operator raises the live value to it once every node is alive, every log-server ready (and `read-write` on Restate v1.8.2 and later), and there are at least `2 * logReplication - 1` log-servers. Restate needs only `logReplication` writable log-servers, but it stores any value without checking, and a value the log-servers cannot meet leaves the logs sealed and refusing writes, even after the value is set back. Until the change is safe the condition is `False` with reason `LogReplicationChangeBlocked`.
+- With it unset, the operator changes nothing and compares the live value with the highest one the `2R-1` rule allows for the cluster's log-servers: reason `LogReplicationAtSafeMaximum`, `LogReplicationBelowSafeMaximum` or `LogReplicationAboveSafeMaximum`.
+
+Only node-scope replication (`{node: N}`) is managed; a location-scoped value is reported as `LogReplicationUnmanaged`. To read and set it, the operator reaches each Restate node's port 5122, which the generated network policies allow.
 
 ---
 
