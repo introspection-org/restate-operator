@@ -137,32 +137,30 @@ pub async fn reconcile_log_replication(
         );
     }
 
-    // The nodes answer independently, so ask them all at once; the lowest ordinal's error is reported
-    let answers = futures::future::join_all((0..replicas).map(|i| async move {
+    let mut idents = Vec::new();
+    for i in 0..replicas {
         let endpoint = node_endpoint(namespace, cluster_dns, i);
         let ident = match connect_node(&endpoint).await {
             Ok(channel) => NodeCtlSvcClient::new(channel).get_ident(()).await,
             Err(e) => Err(tonic::Status::unavailable(e)),
         };
-        ident
-            .map(tonic::Response::into_inner)
-            .map_err(|status| format!("GetIdent on {endpoint}: {status}"))
-    }))
-    .await;
-    let idents = match answers.into_iter().collect::<Result<Vec<_>, _>>() {
-        Ok(idents) => idents,
-        Err(message) if desired.is_some() => {
-            return LogReplicationOutcome::blocked(observed, message);
+        match ident {
+            Ok(ident) => idents.push(ident.into_inner()),
+            Err(status) => {
+                let message = format!("GetIdent on {endpoint}: {status}");
+                return if desired.is_some() {
+                    LogReplicationOutcome::blocked(observed, message)
+                } else {
+                    LogReplicationOutcome::new(
+                        observed,
+                        "Unknown",
+                        "LogReplicationUnreadable",
+                        message,
+                    )
+                };
+            }
         }
-        Err(message) => {
-            return LogReplicationOutcome::new(
-                observed,
-                "Unknown",
-                "LogReplicationUnreadable",
-                message,
-            );
-        }
-    };
+    }
 
     let Some(desired) = desired else {
         return compare_with_safe_maximum(&idents, current);
