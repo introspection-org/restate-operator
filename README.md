@@ -170,7 +170,7 @@ uses, disable the built-in feature first — otherwise your value will be silent
 | Field | Type | Description |
 |---|---|---|
 | `autoProvision` | `boolean` | If `true`, the operator will automatically provision the cluster via gRPC after pods are running. Defaults to `false`. |
-| `logReplication` | `integer` | Log replication for new log segments, 1 to 255. Passed to provisioning, and raised on a running cluster once every node is ready and there are at least `2 * logReplication - 1` log-servers. Cannot be decreased, and `compute.replicas` must be at least `2 * logReplication - 1`. If unset, the operator changes nothing. See below. |
+| `logReplication` | `integer` | Log replication for new log segments, 1 to 255. Passed to provisioning, and raised on a running cluster once every node is ready and there are at least `2 * logReplication - 1` log-servers. A CEL rule rejects a decrease between two set values (unsetting the field first passes it; the operator still never lowers the live value), and `compute.replicas` must be at least `2 * logReplication - 1`. If unset, the operator changes nothing. See below. |
 
 > ⚠️ **Important**: When `cluster.autoProvision` is set to `true`, you **must** disable all other forms of cluster provisioning:
 > - Set `auto-provision = false` in `spec.config`, or set the `RESTATE_AUTO_PROVISION=false` environment variable

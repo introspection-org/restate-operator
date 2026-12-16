@@ -30,9 +30,9 @@ pub static RESTATE_CLUSTER_FINALIZER: &str = "clusters.restate.dev";
 )]
 #[kube(status = "RestateClusterStatus", shortname = "rsc")]
 #[serde(rename_all = "camelCase")]
-// Covers provisioning, which passes logReplication to the cluster before any node can be asked,
-// and removing nodes, which must follow lowering log replication. Unset replicas counts as 1, as
-// the operator defaults it.
+// Keeps replicas at 2 * logReplication - 1 or more while the field is set, which covers provisioning:
+// it passes logReplication to the cluster before any node can be asked. Unset replicas counts as 1,
+// as the operator defaults it.
 #[x_kube(validation = Rule::new(
     "!has(self.cluster) || !has(self.cluster.logReplication) || 2 * self.cluster.logReplication - 1 <= (has(self.compute.replicas) ? self.compute.replicas : 1)"
 ).message("spec.compute.replicas must be at least 2 * spec.cluster.logReplication - 1"))]
@@ -64,8 +64,9 @@ pub struct Cluster {
     /// 2 * logReplication - 1 log-server nodes, all read-write where the server reports it; Restate
     /// itself needs only logReplication of them, and the margin keeps the logs writable with
     /// logReplication - 1 nodes down. spec.compute.replicas must be at least
-    /// 2 * logReplication - 1. It is allowed to increase but not decrease. If unset, the operator
-    /// leaves log replication alone and reports how it compares with that rule.
+    /// 2 * logReplication - 1. A CEL rule rejects a decrease between two set values; unsetting the
+    /// field first passes it, and the operator still never lowers the live value. If unset, the
+    /// operator leaves log replication alone and reports how it compares with that rule.
     #[schemars(range(min = 1, max = 255))]
     #[x_kube(validation = Rule::new("self >= oldSelf").message("logReplication cannot be decreased"))]
     pub log_replication: Option<i32>,
@@ -412,8 +413,9 @@ pub struct RestateClusterStatus {
 #[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RestateClusterObserved {
-    /// Log replication the running cluster applies to new log segments, read on each reconcile.
-    /// Earlier segments keep the replication they were written with.
+    /// Log replication the running cluster applies to new log segments, as last read; a reconcile
+    /// that cannot read a node count keeps the previous value. Earlier segments keep the replication
+    /// they were written with.
     pub log_replication: Option<i32>,
 }
 
@@ -432,6 +434,6 @@ pub struct RestateClusterCondition {
     /// Status is the status of the condition. Can be True, False, Unknown.
     pub status: String,
 
-    /// Type of the condition, known values are (`Ready`).
+    /// Type of the condition, known values are (`Ready`, `LogReplicationSynced`).
     pub r#type: String,
 }

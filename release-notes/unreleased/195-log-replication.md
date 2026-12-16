@@ -11,8 +11,9 @@ segments.
   reports it on a new `LogReplicationSynced` condition. `Ready` does not depend on it, so a held
   change does not hold back RestateDeployments registering against the cluster.
 - With the field set, the operator raises the live value to it through the cluster controller's
-  SetClusterConfiguration. A CEL rule rejects a decrease; if the field is set below the live value,
-  the operator leaves the live value alone and reports `LogReplicationDecrease`.
+  SetClusterConfiguration. A CEL rule rejects a decrease between two set values; unsetting the
+  field first passes it, so if the field ends up below the live value the operator leaves the live
+  value alone and reports `LogReplicationDecrease`.
 - With the field unset, the operator changes nothing and reports how the live value compares with
   the highest value the `2R-1` rule allows for the cluster's log-servers.
 
