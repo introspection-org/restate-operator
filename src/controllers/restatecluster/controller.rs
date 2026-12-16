@@ -443,20 +443,24 @@ impl RestateCluster {
         let ready_status = ready.status.clone();
 
         // A pass that stopped before log replication says so rather than repeat a stale result
-        let log_replication_synced = match &log_replication {
-            Some(outcome) => condition(
-                LOG_REPLICATION_SYNCED_CONDITION,
+        let (synced_status, synced_reason, synced_message) = match &log_replication {
+            Some(outcome) => (
                 outcome.status.into(),
                 outcome.reason.into(),
                 outcome.message.clone(),
             ),
-            None => condition(
-                LOG_REPLICATION_SYNCED_CONDITION,
+            None => (
                 "Unknown".into(),
                 "LogReplicationNotEvaluated".into(),
                 "This reconcile stopped before log replication; see the Ready condition".into(),
             ),
         };
+        let log_replication_synced = condition(
+            LOG_REPLICATION_SYNCED_CONDITION,
+            synced_status,
+            synced_reason,
+            synced_message,
+        );
 
         // Preserve the provisioned status from the existing status, or set it if we just provisioned
         let provisioned = if set_provisioned {
