@@ -56,9 +56,10 @@ pub struct Cluster {
     /// Defaults to false for backwards compatibility.
     #[serde(default)]
     pub auto_provision: bool,
-    /// logReplication is the number of nodes each log record is copied to. The operator provisions
-    /// with it and raises a running cluster to it once at least 2 * logReplication - 1 log-servers
-    /// are ready and read-write. It cannot be decreased. If unset, log replication is left alone.
+    /// logReplication is the number of nodes each log record is copied to. With autoProvision, the
+    /// operator provisions with it. It raises a running cluster to it once every node is alive and
+    /// at least 2 * logReplication - 1 log-servers are ready (and read-write from Restate v1.8.2).
+    /// It cannot be decreased. If unset, log replication is left alone.
     #[schemars(range(min = 1, max = 255))]
     #[x_kube(validation = Rule::new("self >= oldSelf").message("logReplication cannot be decreased"))]
     pub log_replication: Option<i32>,
