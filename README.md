@@ -170,7 +170,7 @@ uses, disable the built-in feature first — otherwise your value will be silent
 | Field | Type | Description |
 |---|---|---|
 | `autoProvision` | `boolean` | If `true`, the operator will automatically provision the cluster via gRPC after pods are running. Defaults to `false`. |
-| `logReplication` | `integer` | Number of nodes each log record is copied to, 1 to 255. Passed to provisioning with `autoProvision`, and raised or lowered on a running cluster once at least `2 * logReplication - 1` log-servers are ready. `compute.replicas` must be at least `2 * logReplication - 1`. If unset, the operator changes nothing. See below. |
+| `logReplication` | `integer` | Number of nodes each log record is copied to, 1 to 255. `compute.replicas` must be at least `2 * logReplication - 1`, and one update cannot lower both. See below. |
 
 > ⚠️ **Important**: When `cluster.autoProvision` is set to `true`, you **must** disable all other forms of cluster provisioning:
 > - Set `auto-provision = false` in `spec.config`, or set the `RESTATE_AUTO_PROVISION=false` environment variable
@@ -186,14 +186,14 @@ When enabled, the operator will:
 
 This feature is particularly useful for Raft-based metadata clusters where manual provisioning was previously required.
 
-On each reconcile that finds every pod ready, the operator reads the cluster's log replication into `status.observed.logReplication` and reports it on the `LogReplicationSynced` condition, which `Ready` does not depend on:
+With `autoProvision`, `logReplication` is passed to provisioning. With `autoProvision` or `logReplication` set, the operator reads the cluster's log replication into `status.observed.logReplication` on each reconcile that finds every pod ready, through each node's port 5122, which the generated network policies then allow. With `logReplication` set, it raises or lowers the live value to it, overriding a value set with `restatectl`, once every node is alive, every log-server ready (and `read-write` from Restate v1.8.2), and there are at least `2 * logReplication - 1` log-servers. Restate stores any value unchecked, and one the log-servers cannot meet leaves logs sealed. Restate then moves each log to the new value separately; `restatectl logs list` shows when every log has. Only node-scope replication (`{node: N}`) is managed; for any other value `status.observed.logReplication` is unset.
 
-- With `cluster.logReplication` set, the operator raises or lowers the live value once every node is alive, every log-server ready (and `read-write` from Restate v1.8.2), and there are at least `2 * logReplication - 1` log-servers; until then the reason is `LogReplicationChangeBlocked`. Restate stores any value unchecked, and one the log-servers cannot meet leaves logs sealed.
-- Restate then moves each log separately, so the condition is `True` only once every log's current segment has the new value, as Restate's `logs_tail_segments` SQL view reports; until then the reason is `LogReplicationPending`.
-- Lowering applies to new segments only, so it does not make a node safe to remove. To shrink a cluster, lower `logReplication`, wait for `LogReplicationSynced` to be `True`, then follow the rest of Restate's [Removing Nodes & Shrinking Clusters](https://docs.restate.dev/server/clusters#removing-nodes-%26-shrinking-clusters) procedure before lowering `compute.replicas`.
-- With it unset, the operator changes nothing and compares the live value with the highest the `2R-1` rule allows: `LogReplicationAtSafeMaximum`, `LogReplicationBelowSafeMaximum` or `LogReplicationAboveSafeMaximum`.
+Lowering applies to new segments only, so it does not make a node safe to remove. To shrink a cluster, follow Restate's [Removing Nodes & Shrinking Clusters](https://docs.restate.dev/server/clusters#removing-nodes-%26-shrinking-clusters) procedure, where the operator carries steps 2 and 8:
 
-Only node-scope replication (`{node: N}`) is managed; any other value is reported as `LogReplicationUnmanaged`. The operator reaches each node's port 5122, which the generated network policies allow.
+1. Step 2: lower `logReplication`, and wait until `restatectl logs list` shows the new value on every log. The operator leaves partition replication unchanged; lower it with `restatectl config set --partition-replication` if the remaining nodes need it.
+2. Steps 3 to 7 apply to the pods the StatefulSet removes, the highest-numbered: `restate-<new replicas>` to `restate-<old replicas - 1>`. Find their node IDs by name in `restatectl nodes list`.
+3. Step 8: lower `compute.replicas`.
+4. Step 9: remove the stopped nodes with `restatectl nodes remove`.
 
 ---
 

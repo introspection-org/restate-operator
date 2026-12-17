@@ -3884,6 +3884,8 @@ spec:
             x-kubernetes-validations:
             - message: spec.compute.replicas must be at least 2 * spec.cluster.logReplication - 1
               rule: '!has(self.cluster) || !has(self.cluster.logReplication) || 2 * self.cluster.logReplication - 1 <= (has(self.compute.replicas) ? self.compute.replicas : 1)'
+            - message: lower spec.cluster.logReplication before spec.compute.replicas, in separate updates
+              rule: '!has(oldSelf.cluster) || !has(oldSelf.cluster.logReplication) || !has(self.cluster) || !has(self.cluster.logReplication) || self.cluster.logReplication >= oldSelf.cluster.logReplication || (has(self.compute.replicas) ? self.compute.replicas : 1) >= (has(oldSelf.compute.replicas) ? oldSelf.compute.replicas : 1)'
           status:
             description: |-
               Status of the RestateCluster.
@@ -3912,7 +3914,7 @@ spec:
                       description: Status is the status of the condition. Can be True, False, Unknown.
                       type: string
                     type:
-                      description: Type of the condition, known values are (`Ready`, `LogReplicationSynced`).
+                      description: Type of the condition, known values are (`Ready`).
                       type: string
                   required:
                   - status

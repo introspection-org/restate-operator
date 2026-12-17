@@ -20,7 +20,7 @@ use tracing::{debug, trace};
 
 use crate::Error;
 use crate::controllers::restatecluster::controller::Context;
-use crate::resources::restateclusters::{RestateClusterNetworkPeers, RestateClusterSecurity};
+use crate::resources::restateclusters::{Cluster, RestateClusterSecurity};
 
 use super::compute::CANARY_JOB_NAMES;
 use super::{label_selector, object_meta};
@@ -336,6 +336,7 @@ pub async fn reconcile_network_policies(
     namespace: &str,
     base_metadata: &ObjectMeta,
     security: Option<&RestateClusterSecurity>,
+    cluster: Option<&Cluster>,
 ) -> Result<(), Error> {
     let disable_network_policies = security
         .and_then(|s| s.disable_network_policies)
@@ -457,27 +458,8 @@ pub async fn reconcile_network_policies(
     )
     .await?;
 
-    let node_peers = node_peers(namespace, base_metadata, network_peers, operator_peer);
+    let allow_operator_access_to_node = cluster.is_some_and(Cluster::operator_reaches_nodes);
 
-    // Note: policy name is "metrics" for backwards compatibility, but it controls the node port (5122)
-    apply_network_policy(
-        namespace,
-        &np_api,
-        allow_access("metrics", 5122, base_metadata, Some(node_peers)),
-    )
-    .await?;
-
-    Ok(())
-}
-
-/// Peers allowed to the node port (5122): the cluster's pods, the configured node peers, and the
-/// operator.
-fn node_peers(
-    namespace: &str,
-    base_metadata: &ObjectMeta,
-    network_peers: Option<&RestateClusterNetworkPeers>,
-    operator_peer: Option<NetworkPolicyPeer>,
-) -> Vec<NetworkPolicyPeer> {
     // Start with the cluster's own pods as peers (for inter-node communication)
     let cluster_self_peer = NetworkPolicyPeer {
         ip_block: None,
@@ -492,16 +474,28 @@ fn node_peers(
         pod_selector: Some(label_selector(base_metadata)),
     };
 
-    let mut peers = add_peer(
-        network_peers.and_then(|peers| peers.node_peers()),
-        cluster_self_peer,
-    );
-    // Add operator access if operator labels are configured
-    if let Some(op_peer) = operator_peer {
-        trace!("Giving operator access to Restate nodes.");
-        peers.push(op_peer);
-    }
-    peers
+    let node_peers = {
+        let mut peers = add_peer(
+            network_peers.and_then(|peers| peers.node_peers()),
+            cluster_self_peer,
+        );
+        // Add operator access if enabled and operator labels are configured
+        if allow_operator_access_to_node && let Some(op_peer) = operator_peer {
+            trace!("Giving operator access to Restate nodes.");
+            peers.push(op_peer);
+        }
+        peers
+    };
+
+    // Note: policy name is "metrics" for backwards compatibility, but it controls the node port (5122)
+    apply_network_policy(
+        namespace,
+        &np_api,
+        allow_access("metrics", 5122, base_metadata, Some(node_peers)),
+    )
+    .await?;
+
+    Ok(())
 }
 
 fn add_peer(peers: Option<&[NetworkPolicyPeer]>, add: NetworkPolicyPeer) -> Vec<NetworkPolicyPeer> {
@@ -570,22 +564,6 @@ mod tests {
 
     fn spec(policy: &NetworkPolicy) -> &NetworkPolicySpec {
         policy.spec.as_ref().unwrap()
-    }
-
-    #[test]
-    fn the_operator_reaches_the_node_port_of_every_cluster() {
-        let base = base_metadata();
-        let operator = NetworkPolicyPeer {
-            pod_selector: Some(LabelSelector {
-                match_labels: Some(BTreeMap::from([("app".into(), "operator".into())])),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let peers = node_peers("test-ns", &base, None, Some(operator.clone()));
-        assert_eq!(peers.len(), 2);
-        assert_eq!(peers[1], operator);
-        assert_eq!(node_peers("test-ns", &base, None, None).len(), 1);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Release Notes for Issue #195: Reconcile log replication on a running cluster
+# Release Notes for Issue #195: Raise log replication as a cluster grows
 
 ## New Feature
 
@@ -6,28 +6,25 @@
 Added `spec.cluster.logReplication` to the RestateCluster CRD: the number of nodes each log record
 is copied to.
 
-- With `autoProvision`, it is passed to ProvisionCluster. On a running cluster the operator raises or lowers the
-  live value to it once every node is alive, every log-server ready (and `read-write` from Restate
-  v1.8.2), and there are at least `2 * logReplication - 1` log-servers. `spec.compute.replicas`
-  must be at least `2 * logReplication - 1`.
-- On each reconcile that finds every pod ready, the operator reads the live value into
-  `status.observed.logReplication` and reports it on a new `LogReplicationSynced` condition. With
-  the field set, the condition turns `True` only once every log's current segment has the new
-  value; earlier segments keep theirs until trimmed. `Ready` does not depend on it.
-- With the field unset, the operator changes nothing and compares the live value with the highest
-  the `2R-1` rule allows.
+- With `autoProvision`, it is passed to ProvisionCluster. On a running cluster the operator raises
+  or lowers the live value to it once every node is alive, every log-server ready (and
+  `read-write` from Restate v1.8.2), and there are at least `2 * logReplication - 1` log-servers.
+  `spec.compute.replicas` must be at least `2 * logReplication - 1`, and one update cannot lower
+  both.
+- With `autoProvision` or the field set, the operator reads the live value into
+  `status.observed.logReplication` on each reconcile that finds every pod ready. Restate then
+  moves each log to the new value separately.
+- Lowering applies to new segments only, so it does not make a node safe to remove; see the README
+  for the shrink order.
 
 ### Why This Matters
 A cluster scaled from one node to three kept writing one copy of each record. Restate stores any
 log replication unchecked, and one the log-servers cannot meet leaves logs sealed; `2R-1` is the
 sizing Restate documents for staying available with `logReplication - 1` nodes down.
 
-Lowering applies to new segments only, so it does not make a node safe to remove; see the README
-for the shrink order.
-
 ### Impact on Users
-- The operator now reaches each Restate node's port 5122, which the generated network policies
-  allow. Each cluster gains the condition and `status.observed.logReplication`.
+- Setting the field lets the operator reach each Restate node's port 5122, as `autoProvision`
+  already does. Clusters that set neither are unchanged.
 - Log replication changes only for clusters that set the field, and only node-scope values
   (`{node: N}`) are managed.
 

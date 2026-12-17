@@ -34,6 +34,10 @@ pub static RESTATE_CLUSTER_FINALIZER: &str = "clusters.restate.dev";
 #[x_kube(validation = Rule::new(
     "!has(self.cluster) || !has(self.cluster.logReplication) || 2 * self.cluster.logReplication - 1 <= (has(self.compute.replicas) ? self.compute.replicas : 1)"
 ).message("spec.compute.replicas must be at least 2 * spec.cluster.logReplication - 1"))]
+// Removing nodes before logs move to the lower value can leave them unable to seal.
+#[x_kube(validation = Rule::new(
+    "!has(oldSelf.cluster) || !has(oldSelf.cluster.logReplication) || !has(self.cluster) || !has(self.cluster.logReplication) || self.cluster.logReplication >= oldSelf.cluster.logReplication || (has(self.compute.replicas) ? self.compute.replicas : 1) >= (has(oldSelf.compute.replicas) ? oldSelf.compute.replicas : 1)"
+).message("lower spec.cluster.logReplication before spec.compute.replicas, in separate updates"))]
 pub struct RestateClusterSpec {
     /// clusterName sets the RESTATE_CLUSTER_NAME environment variable. Defaults to the object name.
     pub cluster_name: Option<String>,
@@ -62,6 +66,13 @@ pub struct Cluster {
     /// Lowering it does not make a node safe to remove. If unset, log replication is left alone.
     #[schemars(range(min = 1, max = 255))]
     pub log_replication: Option<i32>,
+}
+
+impl Cluster {
+    /// Whether the operator calls the nodes' gRPC port, 5122, which the network policies then allow.
+    pub fn operator_reaches_nodes(&self) -> bool {
+        self.auto_provision || self.log_replication.is_some()
+    }
 }
 
 // Hoisted from the derived implementation so that we can restrict names to be valid namespace names
@@ -402,7 +413,7 @@ pub struct RestateClusterStatus {
 }
 
 /// Cluster configuration as read from the running cluster.
-#[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RestateClusterObserved {
     /// The cluster's log replication, as last read.
@@ -424,6 +435,6 @@ pub struct RestateClusterCondition {
     /// Status is the status of the condition. Can be True, False, Unknown.
     pub status: String,
 
-    /// Type of the condition, known values are (`Ready`, `LogReplicationSynced`).
+    /// Type of the condition, known values are (`Ready`).
     pub r#type: String,
 }
