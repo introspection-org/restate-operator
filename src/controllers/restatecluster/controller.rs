@@ -240,14 +240,7 @@ impl RestateCluster {
             .await?;
         }
 
-        reconcile_network_policies(
-            &ctx,
-            name,
-            &base_metadata,
-            self.spec.security.as_ref(),
-            self.spec.cluster.as_ref(),
-        )
-        .await?;
+        reconcile_network_policies(&ctx, name, &base_metadata, self.spec.security.as_ref()).await?;
 
         let signing_key = reconcile_signing_key(
             &ctx,
@@ -272,19 +265,11 @@ impl RestateCluster {
         .await?;
 
         // reconcile_compute returns Ok only once every pod is ready
-        let Some(cluster) = self
-            .spec
-            .cluster
-            .as_ref()
-            .filter(|c| c.operator_reaches_nodes())
-        else {
-            return Ok(None);
-        };
         match reconcile_log_replication(
             name,
             &ctx.cluster_dns,
             self.spec.compute.replicas.unwrap_or(1),
-            cluster.log_replication,
+            self.spec.cluster.as_ref().and_then(|c| c.log_replication),
         )
         .await
         {

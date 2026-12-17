@@ -65,13 +65,6 @@ pub struct Cluster {
     pub log_replication: Option<i32>,
 }
 
-impl Cluster {
-    /// Whether the operator calls the nodes' gRPC port, 5122, which the network policies then allow.
-    pub fn operator_reaches_nodes(&self) -> bool {
-        self.auto_provision || self.log_replication.is_some()
-    }
-}
-
 // Hoisted from the derived implementation so that we can restrict names to be valid namespace names
 impl schemars::JsonSchema for RestateCluster {
     fn schema_name() -> Cow<'static, str> {
