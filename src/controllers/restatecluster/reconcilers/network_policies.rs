@@ -20,7 +20,7 @@ use tracing::{debug, trace};
 
 use crate::Error;
 use crate::controllers::restatecluster::controller::Context;
-use crate::resources::restateclusters::{Cluster, RestateClusterSecurity};
+use crate::resources::restateclusters::RestateClusterSecurity;
 
 use super::compute::CANARY_JOB_NAMES;
 use super::{label_selector, object_meta};
@@ -336,7 +336,6 @@ pub async fn reconcile_network_policies(
     namespace: &str,
     base_metadata: &ObjectMeta,
     security: Option<&RestateClusterSecurity>,
-    cluster: Option<&Cluster>,
 ) -> Result<(), Error> {
     let disable_network_policies = security
         .and_then(|s| s.disable_network_policies)
@@ -458,8 +457,6 @@ pub async fn reconcile_network_policies(
     )
     .await?;
 
-    let allow_operator_access_to_node = cluster.is_some_and(Cluster::operator_reaches_nodes);
-
     // Start with the cluster's own pods as peers (for inter-node communication)
     let cluster_self_peer = NetworkPolicyPeer {
         ip_block: None,
@@ -479,8 +476,8 @@ pub async fn reconcile_network_policies(
             network_peers.and_then(|peers| peers.node_peers()),
             cluster_self_peer,
         );
-        // Add operator access if enabled and operator labels are configured
-        if allow_operator_access_to_node && let Some(op_peer) = operator_peer {
+        // The operator reads log replication on every cluster, if operator labels are configured
+        if let Some(op_peer) = operator_peer {
             trace!("Giving operator access to Restate nodes.");
             peers.push(op_peer);
         }
