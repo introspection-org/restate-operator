@@ -1,7 +1,7 @@
 use tonic::transport::Channel;
+use tracing::{info, warn};
 
 use crate::resources::restateclusters::RestateClusterSpec;
-use tracing::{info, warn};
 
 // The generated cluster_ctrl code refers to its sibling package as super::node_ctl_svc
 use super::provisioning::{node_channel, node_ctl_svc, node_endpoint};
@@ -133,29 +133,32 @@ fn check_raise_safe(idents: &[IdentResponse], desired: i32) -> Result<(), String
 
 /// The log replication the cluster declares, and where: `spec.cluster.logReplication`, else
 /// Restate's `default-replication` from `RESTATE_DEFAULT_REPLICATION` or `spec.config`, else its
-/// default of 1. None if the declared value is not a node count.
+/// default of 1. None if it cannot be read or is not a node count.
 pub fn declared_log_replication(spec: &RestateClusterSpec) -> Option<(i32, &'static str)> {
     if let Some(n) = spec.cluster.as_ref().and_then(|c| c.log_replication) {
         return Some((n, "spec.cluster.logReplication"));
     }
     // The environment variable takes precedence over the config file
-    if let Some(value) = spec
+    if let Some(env) = spec
         .compute
         .env
         .iter()
         .flatten()
         .find(|e| e.name == "RESTATE_DEFAULT_REPLICATION")
-        .and_then(|e| e.value.as_deref())
     {
-        return replication_value(value).map(|n| (n, "RESTATE_DEFAULT_REPLICATION"));
+        return replication_value(env.value.as_deref()?).map(|n| (n, "RESTATE_DEFAULT_REPLICATION"));
     }
-    let config: Option<toml::Value> = spec.config.as_deref().and_then(|c| toml::from_str(c).ok());
-    match config.as_ref().and_then(|c| c.get("default-replication")) {
-        Some(toml::Value::Integer(n)) => i32::try_from(*n).ok().map(|n| (n, "default-replication")),
-        Some(toml::Value::String(s)) => replication_value(s).map(|n| (n, "default-replication")),
+    let config: toml::Value = match spec.config.as_deref() {
+        Some(config) => toml::from_str(config).ok()?,
+        None => return Some((1, "Restate's default for default-replication")),
+    };
+    match config.get("default-replication") {
+        Some(toml::Value::Integer(n)) => i32::try_from(*n).ok(),
+        Some(toml::Value::String(s)) => replication_value(s),
         Some(_) => None,
-        None => Some((1, "Restate's default for default-replication")),
+        None => return Some((1, "Restate's default for default-replication")),
     }
+    .map(|n| (n, "default-replication"))
 }
 
 /// A replication value as Restate's configuration takes it, e.g. `2` or `{node: 2}`.
@@ -263,6 +266,7 @@ mod tests {
         assert_eq!(spec(None, Some("2"), Some("default-replication = 3")), Some(2));
         assert_eq!(spec(Some(3), Some("2"), None), Some(3));
         assert_eq!(spec(None, None, Some("default-replication = \"{zone: 2}\"")), None);
+        assert_eq!(spec(None, None, Some("not [toml")), None);
     }
 
     #[test]

@@ -426,52 +426,63 @@ impl RestateCluster {
             }
         };
 
+        let existing_ready = self
+            .status
+            .as_ref()
+            .and_then(|s| s.conditions.as_ref())
+            .and_then(|c| c.iter().find(|cond| cond.r#type == "Ready"));
         let now = k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(Utc::now());
-        let condition = |r#type: &str, status: String, reason: String, message: String| {
+
+        let mut ready = RestateClusterCondition {
+            last_transition_time: Some(
+                existing_ready
+                    .and_then(|r| r.last_transition_time.clone())
+                    .unwrap_or_else(|| now.clone()),
+            ),
+            message: Some(message),
+            reason: Some(reason),
+            status,
+            r#type: "Ready".into(),
+        };
+
+        if existing_ready.map(|r| &r.status) != Some(&ready.status) {
+            // update transition time if the status has at all changed
+            ready.last_transition_time = Some(now.clone())
+        }
+
+        let ready_status = ready.status.clone();
+        let mut conditions = vec![ready];
+        if let Some(live) = observed.as_ref().and_then(|o| o.log_replication)
+            && let Some((declared, source)) = declared_log_replication(&self.spec)
+        {
+            let (status, reason, message) = if live == declared {
+                (
+                    "True",
+                    "LogReplicationSynced",
+                    format!("Log replication is {live}, as {source} declares"),
+                )
+            } else {
+                (
+                    "False",
+                    "LogReplicationDiffers",
+                    format!("Log replication is {live}; {source} declares {declared}"),
+                )
+            };
             let existing = self
                 .status
                 .as_ref()
                 .and_then(|s| s.conditions.as_ref())
-                .and_then(|c| c.iter().find(|cond| cond.r#type == r#type));
-            RestateClusterCondition {
-                // update transition time if the status has at all changed
+                .and_then(|c| c.iter().find(|cond| cond.r#type == "LogReplicationSynced"));
+            conditions.push(RestateClusterCondition {
+                // keep the transition time while the status is unchanged
                 last_transition_time: Some(match existing {
-                    Some(e) if e.status == status => e
-                        .last_transition_time
-                        .clone()
-                        .unwrap_or_else(|| now.clone()),
-                    _ => now.clone(),
+                    Some(e) if e.status == status => e.last_transition_time.clone().unwrap_or(now),
+                    _ => now,
                 }),
                 message: Some(message),
-                reason: Some(reason),
-                status,
-                r#type: r#type.into(),
-            }
-        };
-
-        let ready = condition("Ready", status, reason, message);
-        let ready_status = ready.status.clone();
-        let mut conditions = vec![ready];
-        // Restate applies default-replication only at provisioning, so a cluster can serve less
-        // than it declares with nothing else reporting it.
-        if let (Some(live), Some((declared, source))) = (
-            observed.as_ref().and_then(|o| o.log_replication),
-            declared_log_replication(&self.spec),
-        ) {
-            conditions.push(if live == declared {
-                condition(
-                    "LogReplicationSynced",
-                    "True".into(),
-                    "LogReplicationSynced".into(),
-                    format!("Log replication is {live}, as {source} declares"),
-                )
-            } else {
-                condition(
-                    "LogReplicationSynced",
-                    "False".into(),
-                    "LogReplicationDiffers".into(),
-                    format!("Log replication is {live}; {source} declares {declared}"),
-                )
+                reason: Some(reason.into()),
+                status: status.into(),
+                r#type: "LogReplicationSynced".into(),
             });
         }
 
