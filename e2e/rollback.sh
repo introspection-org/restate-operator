@@ -139,9 +139,12 @@ rs_replicas()    { kc -n "$APP_NS" get rs "$1" -o jsonpath='{.spec.replicas}' 2>
 rs_ready()       { kc -n "$APP_NS" get rs "$1" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true; }
 rs_replicas_is() { [[ "$(rs_replicas "$1")" == "$2" ]]; }
 rs_ready_is()    { [[ "$(rs_ready "$1")" == "$2" ]]; }
+# Ready for the spec last applied: right after an apply, Ready=True can still be the previous
+# version's, before the new version's ReplicaSet carries its deployment-id.
 rd_ready() {
-  kc -n "$APP_NS" get restatedeployment "$RD_NAME" \
-    -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -qx True
+  kc -n "$APP_NS" get restatedeployment "$RD_NAME" -o json 2>/dev/null | jq -e '
+    .status.observedGeneration == .metadata.generation
+    and any(.status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null
 }
 rd_status_field() {
   kc -n "$APP_NS" get restatedeployment "$RD_NAME" -o jsonpath="{.status.$1}" 2>/dev/null || true
