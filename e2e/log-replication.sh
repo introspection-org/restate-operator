@@ -89,6 +89,8 @@ dump_diagnostics() {
     kc -n "$RESTATE_NS" logs "restate-${i}" 2>/dev/null \
       | grep -E 'Auto Improvement|reconfigur|Insufficient' | tail -n 20 | sed 's/^/  /' || true
   done
+  echo "  ### operator log replication lines"
+  operator_logs 2000 2>&1 | grep 'reconcilers::log_replication' | tail -n 20 | sed 's/^/  /' || true
   echo "  ### operator logs (tail 80)"
   operator_logs 80 2>&1 | sed 's/^/  /' || true
 }
@@ -98,6 +100,9 @@ rc_json() { kc get restatecluster restate -o json 2>/dev/null || true; }
 observed() { rc_json | jq -r '.status.observed.logReplication // empty'; }
 synced_reason() {
   rc_json | jq -r '.status.conditions[]? | select(.type == "LogReplicationSynced") | .reason'
+}
+synced_message() {
+  rc_json | jq -r '.status.conditions[]? | select(.type == "LogReplicationSynced") | .message'
 }
 synced_reason_is() { [[ "$(synced_reason)" == "$1" ]]; }
 synced_at() { synced_reason_is LogReplicationSynced && [[ "$(observed)" == "$1" ]]; }
@@ -123,7 +128,7 @@ change_with_inflight() {
   if wait_until "LogReplicationSynced at ${n}" 300 synced_at "$n" && config_is "$n"; then
     pass "LogReplicationSynced at {node: ${n}} $(( $(date +%s) - start ))s after the change"
     all_logs_at "$n" && pass "every log is at {node: ${n}} once Synced" \
-      || fail "Synced, but logs not all at {node: ${n}}: $(rctl logs list)"
+      || fail "Synced ($(synced_message)), but logs not all at {node: ${n}}: $(rctl logs list)"
   else
     fail "reason '$(synced_reason)', Restate at $(config_log_replication)"
   fi
