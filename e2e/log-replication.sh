@@ -1,22 +1,14 @@
 #!/usr/bin/env bash
 #
-# e2e driver for spec.cluster.logReplication. See restatedev/restate-operator#195.
+# e2e driver for spec.cluster.logReplication (restatedev/restate-operator#195).
 #
-# A three-node RestateCluster is provisioned at log replication 1, then raised
-# to 2 while an invocation is in flight. Each change is asserted on Restate's
-# own view, as the "Growing clusters" procedure verifies it
-# (https://docs.restate.dev/server/clusters#growing-clusters): the cluster
-# configuration from `restatectl config get`, and every log in
-# `restatectl logs list` at the new replication. Invocations through the
-# ingress must keep answering, and the one in flight must complete. The
-# operator's status is asserted only where it is the contract under test
-# (status.observed and the LogReplicationSynced condition).
+# Provisions three nodes at log replication 1 and raises them to 2 with an
+# invocation in flight. Each change is asserted as Restate's "Growing clusters"
+# procedure checks it (https://docs.restate.dev/server/clusters#growing-clusters):
+# `restatectl config get` and every log in `restatectl logs list`.
 #
-# Restate version matters. The operator holds a change while a log-server is
-# not read-write only where the server reports its storage state through
-# GetIdent, which Restate added after v1.8.1 (restatedev/restate#5623). The
-# read-only scenario runs on such a server and is skipped, with a warning,
-# on an older one.
+# The read-only scenario needs Restate 1.8.2+, which reports storage state
+# through GetIdent (restatedev/restate#5623); it is skipped on older servers.
 #
 # Prerequisites on PATH: kind, kubectl, helm, docker, jq, just, curl.
 #
@@ -24,15 +16,14 @@
 #   e2e/log-replication.sh                 # full run, tears the cluster down at the end
 #   KEEP=1 e2e/log-replication.sh          # keep the cluster for inspection
 #   SKIP_BUILD=1 e2e/log-replication.sh    # reuse already-loaded images
-#   RESTATE_IMAGE=restatedev/restate:1.8.2 e2e/log-replication.sh
+#   RESTATE_IMAGE=restatedev/restate:1.8.2-rc.3 e2e/log-replication.sh
 #
 set -euo pipefail
 
 CLUSTER_NAME="${CLUSTER_NAME:-restate-log-replication-e2e}"
 RESTATE_IMAGE="${RESTATE_IMAGE:-restatedev/restate:1.8.1}"
 RD_NAME="${RD_NAME:-greeter}"
-# How long the invocation in flight across a change sleeps. Must outlast the
-# change and the log reconfiguration, or it stops testing what it says.
+# Must outlast the change and the log reconfiguration.
 INFLIGHT_SECONDS="${INFLIGHT_SECONDS:-90}"
 INGRESS_PORT="${INGRESS_PORT:-18082}"
 ADMIN_PORT="${ADMIN_PORT:-19072}"
@@ -41,8 +32,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap e2e_trap_cleanup EXIT
 
 # ---- Restate-side queries (the assertions that matter) --------------------
-# Each swallows its own failure: they run under `set -euo pipefail`, mostly
-# from `wait_until`, where "not yet" and "call failed" must behave alike.
+# Each swallows its own failure, so wait_until treats "failed" as "not yet".
 rctl() { kc -n "$RESTATE_NS" exec restate-0 -- restatectl "$@" 2>/dev/null || true; }
 
 # The cluster configuration's log replication, e.g. "{node: 2}".
@@ -51,9 +41,7 @@ config_log_replication() {
 }
 config_is() { [[ "$(config_log_replication)" == "{node: $1}" ]]; }
 
-# True when every log's current segment reports {node: N}. A segment's
-# replication is fixed when it is created, so this turns true only once
-# Restate has reconfigured every log onto a new segment.
+# True once every log's current segment reports {node: N}.
 all_logs_at() {
   local rows matching
   rows="$(rctl logs list | grep -E '^ *[0-9]+ ' || true)"
@@ -69,8 +57,7 @@ greet_answers() {
     -H 'content-type: application/json' -d '"probe"' 2>/dev/null | jq -e '.message' >/dev/null
 }
 
-# Start a slowGreet that sleeps across a change, synchronously in the
-# background; its response body proves it completed.
+# A slowGreet held open across a change; its response proves it completed.
 INFLIGHT_FILE=""; INFLIGHT_PID=""
 start_inflight() {
   INFLIGHT_FILE="$(mktemp)"
@@ -95,8 +82,7 @@ dump_diagnostics() {
     # shellcheck disable=SC2086 # split the subcommand into words
     rctl ${cmd} | sed 's/^/  /'
   done
-  # Bifrost's watchdog moves each log to a new replication on the node that
-  # prefers writing it, and logs each attempt as "[Auto Improvement]".
+  # Bifrost logs each reconfiguration attempt as "[Auto Improvement]".
   local i
   for i in 0 1 2; do
     echo "  ### restate-${i} log reconfiguration"
@@ -125,10 +111,8 @@ set_storage_state() {
     --nodes "$1" --storage-state "$2" --yes >/dev/null || die "could not set $1 $2"
 }
 
-# Change log replication to N while an invocation is in flight, then assert
-# Restate's view, that Greeter answers, and that the invocation completed.
-# A node held read-only by the previous scenario is restored only once the
-# invocation is in flight, so the change it releases happens under it.
+# A node held read-only is restored only once the invocation is in flight,
+# so the change it releases happens under it.
 HELD_NODE=""
 change_with_inflight() {
   local n="$1" what="$2" start
@@ -163,8 +147,6 @@ rejected() {
 require_tools
 create_kind_cluster
 install_crds
-# The operator holds its readiness until every controller's CRD is served.
-kc apply --server-side -f "${REPO_ROOT}/crd/restatecloudenvironments.yaml"
 build_and_load_images
 deploy_operator
 

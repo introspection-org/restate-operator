@@ -261,7 +261,7 @@ impl RestateCluster {
         )
         .await?;
 
-        // reconcile_compute returns Ok only once every pod of the StatefulSet is ready
+        // reconcile_compute returns Ok only once every pod is ready
         Ok(reconcile_log_replication(
             name,
             &ctx.cluster_dns,
@@ -346,7 +346,7 @@ impl RestateCluster {
         let (result, message, reason, status) = match self.reconcile(ctx, &name).await {
             Ok(outcome) => {
                 // If no events were received, check back every 5 minutes, or sooner while a log
-                // replication change waits on the nodes
+                // replication change is held
                 let action = if outcome.held() {
                     Action::requeue(Duration::from_secs(30))
                 } else {
@@ -442,7 +442,6 @@ impl RestateCluster {
         let ready = condition("Ready", status, reason, message);
         let ready_status = ready.status.clone();
 
-        // A pass that stopped before log replication says so rather than repeat a stale result
         let (synced_status, synced_reason, synced_message) = match &log_replication {
             Some(outcome) => (
                 outcome.status.into(),

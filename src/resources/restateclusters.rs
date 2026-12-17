@@ -30,9 +30,7 @@ pub static RESTATE_CLUSTER_FINALIZER: &str = "clusters.restate.dev";
 )]
 #[kube(status = "RestateClusterStatus", shortname = "rsc")]
 #[serde(rename_all = "camelCase")]
-// Keeps replicas at 2 * logReplication - 1 or more while the field is set, which covers provisioning:
-// it passes logReplication to the cluster before any node can be asked. Unset replicas counts as 1,
-// as the operator defaults it.
+// Provisioning passes logReplication before any node can be asked, so the rule must hold up front.
 #[x_kube(validation = Rule::new(
     "!has(self.cluster) || !has(self.cluster.logReplication) || 2 * self.cluster.logReplication - 1 <= (has(self.compute.replicas) ? self.compute.replicas : 1)"
 ).message("spec.compute.replicas must be at least 2 * spec.cluster.logReplication - 1"))]
@@ -58,15 +56,9 @@ pub struct Cluster {
     /// Defaults to false for backwards compatibility.
     #[serde(default)]
     pub auto_provision: bool,
-    /// logReplication is the log replication for new log segments: the number of nodes each record
-    /// written from then on is copied to. It is passed to ProvisionCluster, and on a running cluster
-    /// the operator raises the live value to it once every node is ready and there are at least
-    /// 2 * logReplication - 1 log-server nodes, all read-write where the server reports it; Restate
-    /// itself needs only logReplication of them, and the margin keeps the logs writable with
-    /// logReplication - 1 nodes down. spec.compute.replicas must be at least
-    /// 2 * logReplication - 1. A CEL rule rejects a decrease between two set values; unsetting the
-    /// field first passes it, and the operator still never lowers the live value. If unset, the
-    /// operator leaves log replication alone and reports how it compares with that rule.
+    /// logReplication is the number of nodes each log record is copied to. The operator provisions
+    /// with it and raises a running cluster to it once at least 2 * logReplication - 1 log-servers
+    /// are ready and read-write. It cannot be decreased. If unset, log replication is left alone.
     #[schemars(range(min = 1, max = 255))]
     #[x_kube(validation = Rule::new("self >= oldSelf").message("logReplication cannot be decreased"))]
     pub log_replication: Option<i32>,
@@ -413,9 +405,7 @@ pub struct RestateClusterStatus {
 #[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RestateClusterObserved {
-    /// Log replication the running cluster applies to new log segments, as last read; a reconcile
-    /// that cannot read a node count keeps the previous value. Earlier segments keep the replication
-    /// they were written with.
+    /// The cluster's log replication, as last read.
     pub log_replication: Option<i32>,
 }
 
