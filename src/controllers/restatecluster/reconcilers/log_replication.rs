@@ -186,7 +186,8 @@ async fn logs_at(
             return LogReplicationOutcome::unreadable(Some(n), format!("logs_tail_segments: {e}"));
         }
     };
-    if behind > 0 {
+    // An empty result proves nothing has moved.
+    if behind > 0 || total == 0 {
         return LogReplicationOutcome::new(
             Some(n),
             "False",
@@ -200,7 +201,7 @@ async fn logs_at(
         Some(n),
         "True",
         "LogReplicationSynced",
-        format!("Log replication is {n} on every log"),
+        format!("Log replication is {n} on all {total} logs"),
     )
 }
 
