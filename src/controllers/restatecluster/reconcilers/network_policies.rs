@@ -470,9 +470,8 @@ pub async fn reconcile_network_policies(
     Ok(())
 }
 
-/// Peers allowed to the node port (5122): the cluster's own pods, the configured node peers, and
-/// the operator, which provisions the cluster and reads and sets its log replication there over
-/// gRPC.
+/// Peers allowed to the node port (5122): the cluster's pods, the configured node peers, and the
+/// operator.
 fn node_peers(
     namespace: &str,
     base_metadata: &ObjectMeta,
@@ -586,7 +585,6 @@ mod tests {
         let peers = node_peers("test-ns", &base, None, Some(operator.clone()));
         assert_eq!(peers.len(), 2);
         assert_eq!(peers[1], operator);
-        // without operator labels configured there is no operator peer to add
         assert_eq!(node_peers("test-ns", &base, None, None).len(), 1);
     }
 

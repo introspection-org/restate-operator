@@ -31,12 +31,10 @@ const CHANGE_FAILED: &str = "LogReplicationChangeFailed";
 const LOG_SERVER_ROLE: &str = "log-server";
 const READ_WRITE: &str = "read-write";
 
-/// What a pass read and decided, for `status.observed.logReplication` and the
-/// `LogReplicationSynced` condition. It never touches `Ready`, so a held change does not stop the
-/// cluster serving or RestateDeployments registering against it.
+/// A pass's result for `status.observed.logReplication` and the `LogReplicationSynced` condition.
+/// It never touches `Ready`, so a held change does not stop RestateDeployments registering.
 pub struct LogReplicationOutcome {
-    /// The live log replication, the default for new log segments; None if it could not be read
-    /// or is not a node count.
+    /// The live log replication; None if unreadable or not a node count.
     pub observed: Option<i32>,
     /// "True", "False" or "Unknown"
     pub status: &'static str,
@@ -59,8 +57,7 @@ impl LogReplicationOutcome {
         }
     }
 
-    /// A change is waiting on the nodes or failed to apply, so check again sooner than the default
-    /// requeue.
+    /// A held or failed change, checked again sooner than the default requeue.
     pub fn held(&self) -> bool {
         self.reason == CHANGE_BLOCKED || self.reason == CHANGE_FAILED
     }
@@ -74,18 +71,12 @@ impl LogReplicationOutcome {
     }
 }
 
-/// Reads the cluster's log replication on every pass. With `desired` set, raises or lowers it to
-/// `desired` when that is safe; with it unset, reports how the live value compares with the highest
-/// value the 2R-1 rule allows for the cluster's log-servers, and changes nothing. Call only once
-/// every pod of the StatefulSet is ready.
+/// Reads log replication on every pass. With `desired` set, changes it when safe; unset, compares
+/// the live value with the 2R-1 maximum and changes nothing. Call once every pod is ready.
 ///
-/// Restate needs only R writable log-servers to take a replication of R. The operator holds a
-/// change to at least 2R-1 log-servers, every one alive, ready, and read-write where the server
-/// reports it (from v1.8.2), so the logs keep R copies with R-1 nodes down. The check matters
-/// because SetClusterConfiguration stores any replication without checking it can be met: once
-/// stored, each log's tail segment is sealed and a new one is created with the new replication,
-/// and if too few log-servers are writable the new segment cannot be created and the log stays
-/// sealed, refusing appends, even after the value is set back.
+/// A change waits for at least 2R-1 log-servers, all alive, ready and read-write (reported from
+/// v1.8.2), so logs keep R copies with R-1 nodes down. SetClusterConfiguration stores any value
+/// unchecked, and a log moved to a value too few log-servers can meet stays sealed.
 pub async fn reconcile_log_replication(
     namespace: &str,
     cluster_dns: &str,
@@ -189,8 +180,7 @@ pub async fn reconcile_log_replication(
     )
 }
 
-/// With spec.cluster.logReplication unset, reports how the live value compares with the highest
-/// value the 2R-1 rule allows for the cluster's log-servers.
+/// The 2R-1 maximum is (log-servers + 1) / 2.
 fn compare_with_safe_maximum(idents: &[IdentResponse], current: i32) -> LogReplicationOutcome {
     let log_servers = idents
         .iter()

@@ -53,15 +53,10 @@ spec:
                     type: boolean
                   logReplication:
                     description: |-
-                      logReplication is the log replication for new log segments: the number of nodes each record
-                      written from then on is copied to. It is passed to ProvisionCluster, and on a running cluster
-                      the operator changes the live value to it once every node is ready and there are at least
-                      2 * logReplication - 1 log-server nodes, all read-write where the server reports it; Restate
-                      itself needs only logReplication of them, and the margin keeps the logs writable with
-                      logReplication - 1 nodes down. spec.compute.replicas must be at least
-                      2 * logReplication - 1. Lowering it does not make a node safe to remove: earlier segments
-                      keep their replication and nodesets. If unset, the operator leaves log replication alone and
-                      reports how it compares with that rule.
+                      logReplication is the number of nodes each log record is copied to. The operator provisions
+                      with it and changes a running cluster to it once at least 2 * logReplication - 1 log-servers
+                      are ready and read-write. Lowering it does not make a node safe to remove. If unset, log
+                      replication is left alone.
                     format: int32
                     maximum: 255.0
                     minimum: 1.0
@@ -3930,10 +3925,7 @@ spec:
                 nullable: true
                 properties:
                   logReplication:
-                    description: |-
-                      Log replication the running cluster applies to new log segments, as last read; a reconcile
-                      that cannot read a node count keeps the previous value. Earlier segments keep the replication
-                      they were written with.
+                    description: The cluster's log replication, as last read.
                     format: int32
                     nullable: true
                     type: integer
