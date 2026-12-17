@@ -2,8 +2,8 @@
 //
 // This file has been copied from https://github.com/restatedev/restate/blob/v1.8.2-rc.3/crates/core/protobuf/cluster_ctrl_svc.proto
 //
-// Simplified version for operator use - only includes the GetClusterConfiguration and
-// SetClusterConfiguration RPCs. ClusterConfiguration is defined in node_ctl_svc.proto.
+// Simplified version for operator use - only includes the GetClusterConfiguration,
+// SetClusterConfiguration and Query RPCs. ClusterConfiguration is defined in node_ctl_svc.proto.
 
 syntax = "proto3";
 
@@ -17,6 +17,8 @@ service ClusterCtrlSvc {
 
   rpc SetClusterConfiguration(SetClusterConfigurationRequest)
       returns (SetClusterConfigurationResponse);
+
+  rpc Query(QueryRequest) returns (stream QueryResponse);
 }
 
 message SetClusterConfigurationResponse {}
@@ -27,4 +29,25 @@ message SetClusterConfigurationRequest {
 message GetClusterConfigurationRequest {}
 message GetClusterConfigurationResponse {
   restate.node_ctl_svc.ClusterConfiguration cluster_configuration = 1;
+}
+
+message QueryRequest {
+  // SQL query
+  string query = 1;
+}
+
+message QueryResponse {
+  // arrow encoded record batch
+  bytes encoded = 1;
+  // Per-node errors encountered during distributed query execution.
+  // Populated on the final response message when some nodes failed but
+  // partial results are still available.
+  repeated QueryWarning warnings = 2;
+}
+
+message QueryWarning {
+  // Node identifier (e.g. "N1", "N2") where the error originated
+  string node_id = 1;
+  // Human-readable error message
+  string message = 2;
 }

@@ -1,3 +1,6 @@
+use arrow_array::cast::AsArray;
+use arrow_ipc::reader::StreamReader;
+use tonic::transport::Channel;
 use tracing::info;
 
 // The generated cluster_ctrl code refers to its sibling package as super::node_ctl_svc
@@ -12,11 +15,11 @@ mod cluster_ctrl {
 }
 
 use cluster_ctrl::{
-    GetClusterConfigurationRequest, SetClusterConfigurationRequest,
+    GetClusterConfigurationRequest, QueryRequest, SetClusterConfigurationRequest,
     cluster_ctrl_svc_client::ClusterCtrlSvcClient,
 };
 
-async fn connect_node(endpoint: &str) -> Result<tonic::transport::Channel, String> {
+async fn connect_node(endpoint: &str) -> Result<Channel, String> {
     node_channel(endpoint)
         .map_err(|e| e.to_string())?
         .connect()
@@ -28,6 +31,7 @@ pub const LOG_REPLICATION_SYNCED_CONDITION: &str = "LogReplicationSynced";
 
 const CHANGE_BLOCKED: &str = "LogReplicationChangeBlocked";
 const CHANGE_FAILED: &str = "LogReplicationChangeFailed";
+const PENDING: &str = "LogReplicationPending";
 const LOG_SERVER_ROLE: &str = "log-server";
 const READ_WRITE: &str = "read-write";
 
@@ -57,9 +61,9 @@ impl LogReplicationOutcome {
         }
     }
 
-    /// A held or failed change, checked again sooner than the default requeue.
+    /// A held, failed or pending change, checked again sooner than the default requeue.
     pub fn held(&self) -> bool {
-        self.reason == CHANGE_BLOCKED || self.reason == CHANGE_FAILED
+        [CHANGE_BLOCKED, CHANGE_FAILED, PENDING].contains(&self.reason)
     }
 
     fn blocked(observed: Option<i32>, message: String) -> Self {
@@ -122,12 +126,7 @@ pub async fn reconcile_log_replication(
     let observed = Some(current);
 
     if desired == Some(current) {
-        return LogReplicationOutcome::new(
-            observed,
-            "True",
-            "LogReplicationSynced",
-            format!("Log replication is {current}"),
-        );
+        return logs_at(&mut cluster_ctrl, current).await;
     }
 
     let mut idents = Vec::new();
@@ -172,12 +171,70 @@ pub async fn reconcile_log_replication(
         return LogReplicationOutcome::new(observed, "False", CHANGE_FAILED, status.to_string());
     }
     info!(from = current, to = desired, "Changed log replication");
+    logs_at(&mut cluster_ctrl, desired).await
+}
+
+/// Synced once every log's current segment is at `{node: n}`. Restate moves each log separately,
+/// so the cluster configuration alone overstates it.
+async fn logs_at(
+    cluster_ctrl: &mut ClusterCtrlSvcClient<Channel>,
+    n: i32,
+) -> LogReplicationOutcome {
+    let (behind, total) = match logs_behind(cluster_ctrl, n).await {
+        Ok(counts) => counts,
+        Err(e) => {
+            return LogReplicationOutcome::unreadable(Some(n), format!("logs_tail_segments: {e}"));
+        }
+    };
+    if behind > 0 {
+        return LogReplicationOutcome::new(
+            Some(n),
+            "False",
+            PENDING,
+            format!(
+                "Log replication is {n}; {behind} of {total} logs are still on an earlier segment"
+            ),
+        );
+    }
     LogReplicationOutcome::new(
-        Some(desired),
+        Some(n),
         "True",
         "LogReplicationSynced",
-        format!("Log replication is {desired}"),
+        format!("Log replication is {n} on every log"),
     )
+}
+
+/// Counts the logs whose current segment is not at `{node: n}`, and all logs.
+async fn logs_behind(
+    cluster_ctrl: &mut ClusterCtrlSvcClient<Channel>,
+    n: i32,
+) -> Result<(usize, usize), String> {
+    let mut stream = cluster_ctrl
+        .query(QueryRequest {
+            query: "SELECT replication FROM logs_tail_segments".into(),
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .into_inner();
+    // Each response carries the next part of one Arrow IPC stream.
+    let mut encoded = Vec::new();
+    while let Some(response) = stream.message().await.map_err(|e| e.to_string())? {
+        encoded.extend_from_slice(&response.encoded);
+    }
+    let (mut behind, mut total) = (0, 0);
+    for batch in StreamReader::try_new(encoded.as_slice(), None).map_err(|e| e.to_string())? {
+        let batch = batch.map_err(|e| e.to_string())?;
+        let column = batch
+            .column(0)
+            .as_string_opt::<i32>()
+            .ok_or("replication is not a string column")?;
+        total += batch.num_rows();
+        behind += column
+            .iter()
+            .filter(|r| r.and_then(node_replication) != Some(n))
+            .count();
+    }
+    Ok((behind, total))
 }
 
 /// The 2R-1 maximum is (log-servers + 1) / 2.
