@@ -1,7 +1,7 @@
 use arrow_array::cast::AsArray;
 use arrow_ipc::reader::StreamReader;
 use tonic::transport::Channel;
-use tracing::{debug, info};
+use tracing::info;
 
 // The generated cluster_ctrl code refers to its sibling package as super::node_ctl_svc
 use super::provisioning::{node_channel, node_ctl_svc, node_endpoint};
@@ -198,7 +198,6 @@ async fn logs_at(
             return LogReplicationOutcome::unreadable(Some(n), format!("logs_tail_segments: {e}"));
         }
     };
-    debug!(n, behind, total, "Read logs_tail_segments");
     // An empty result proves nothing has moved.
     if behind > 0 || total == 0 {
         return LogReplicationOutcome::new(

@@ -105,7 +105,11 @@ synced_message() {
   rc_json | jq -r '.status.conditions[]? | select(.type == "LogReplicationSynced") | .message'
 }
 synced_reason_is() { [[ "$(synced_reason)" == "$1" ]]; }
-synced_at() { synced_reason_is LogReplicationSynced && [[ "$(observed)" == "$1" ]]; }
+# One read, so the reason and observed come from the same status write.
+synced_at() {
+  rc_json | jq -e --argjson n "$1" '.status.observed.logReplication == $n and
+    any(.status.conditions[]?; .type == "LogReplicationSynced" and .reason == "LogReplicationSynced")' >/dev/null
+}
 
 set_log_replication() {
   kc patch restatecluster restate --type=merge -p "{\"spec\":{\"cluster\":{\"logReplication\":$1}}}" >/dev/null
