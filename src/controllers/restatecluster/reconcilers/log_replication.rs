@@ -146,7 +146,8 @@ pub fn declared_log_replication(spec: &RestateClusterSpec) -> Option<(i32, &'sta
         .flatten()
         .find(|e| e.name == "RESTATE_DEFAULT_REPLICATION")
     {
-        return replication_value(env.value.as_deref()?).map(|n| (n, "RESTATE_DEFAULT_REPLICATION"));
+        return replication_value(env.value.as_deref()?)
+            .map(|n| (n, "RESTATE_DEFAULT_REPLICATION"));
     }
     let config: toml::Value = match spec.config.as_deref() {
         Some(config) => toml::from_str(config).ok()?,
@@ -262,10 +263,19 @@ mod tests {
         };
         assert_eq!(spec(None, None, None), Some(1));
         assert_eq!(spec(None, None, Some("default-replication = 2")), Some(2));
-        assert_eq!(spec(None, None, Some("default-replication = \"{node: 3}\"")), Some(3));
-        assert_eq!(spec(None, Some("2"), Some("default-replication = 3")), Some(2));
+        assert_eq!(
+            spec(None, None, Some("default-replication = \"{node: 3}\"")),
+            Some(3)
+        );
+        assert_eq!(
+            spec(None, Some("2"), Some("default-replication = 3")),
+            Some(2)
+        );
         assert_eq!(spec(Some(3), Some("2"), None), Some(3));
-        assert_eq!(spec(None, None, Some("default-replication = \"{zone: 2}\"")), None);
+        assert_eq!(
+            spec(None, None, Some("default-replication = \"{zone: 2}\"")),
+            None
+        );
         assert_eq!(spec(None, None, Some("not [toml")), None);
     }
 

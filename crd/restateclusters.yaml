@@ -3915,7 +3915,7 @@ spec:
                       description: Status is the status of the condition. Can be True, False, Unknown.
                       type: string
                     type:
-                      description: Type of the condition, known values are (`Ready`).
+                      description: Type of the condition, known values are (`Ready`, `LogReplicationSynced`).
                       type: string
                   required:
                   - status
