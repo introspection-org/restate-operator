@@ -65,6 +65,13 @@ pub struct Cluster {
     pub log_replication: Option<i32>,
 }
 
+impl Cluster {
+    /// Whether the operator calls the nodes' gRPC port, 5122, which the network policies then allow.
+    pub fn operator_reaches_nodes(&self) -> bool {
+        self.auto_provision || self.log_replication.is_some()
+    }
+}
+
 // Hoisted from the derived implementation so that we can restrict names to be valid namespace names
 impl schemars::JsonSchema for RestateCluster {
     fn schema_name() -> Cow<'static, str> {
@@ -403,7 +410,7 @@ pub struct RestateClusterStatus {
 }
 
 /// Cluster configuration as read from the running cluster.
-#[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RestateClusterObserved {
     /// The cluster's log replication, as last read.
@@ -425,6 +432,6 @@ pub struct RestateClusterCondition {
     /// Status is the status of the condition. Can be True, False, Unknown.
     pub status: String,
 
-    /// Type of the condition, known values are (`Ready`, `LogReplicationSynced`).
+    /// Type of the condition, known values are (`Ready`).
     pub r#type: String,
 }

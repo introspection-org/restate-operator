@@ -57,9 +57,7 @@ use super::reconcilers::azure::{
     AzureWorkloadIdentityConfig, CANARY_JOB_NAME as AZURE_CANARY_JOB_NAME,
 };
 use super::reconcilers::compute::reconcile_compute;
-use super::reconcilers::log_replication::{
-    LOG_REPLICATION_SYNCED_CONDITION, LogReplicationOutcome, reconcile_log_replication,
-};
+use super::reconcilers::log_replication::reconcile_log_replication;
 use super::reconcilers::network_policies::reconcile_network_policies;
 use super::reconcilers::object_meta;
 use super::reconcilers::signing_key::reconcile_signing_key;
@@ -189,7 +187,12 @@ fn error_policy<K, C>(_rc: Arc<K>, _error: &Error, _ctx: C) -> Action {
 
 impl RestateCluster {
     // Reconcile (for non-finalizer related changes)
-    async fn reconcile(&self, ctx: Arc<Context>, name: &str) -> Result<LogReplicationOutcome> {
+    /// Returns `status.observed`.
+    async fn reconcile(
+        &self,
+        ctx: Arc<Context>,
+        name: &str,
+    ) -> Result<Option<RestateClusterObserved>> {
         let client = ctx.client.clone();
         let nss: Api<Namespace> = Api::all(client.clone());
 
@@ -237,7 +240,14 @@ impl RestateCluster {
             .await?;
         }
 
-        reconcile_network_policies(&ctx, name, &base_metadata, self.spec.security.as_ref()).await?;
+        reconcile_network_policies(
+            &ctx,
+            name,
+            &base_metadata,
+            self.spec.security.as_ref(),
+            self.spec.cluster.as_ref(),
+        )
+        .await?;
 
         let signing_key = reconcile_signing_key(
             &ctx,
@@ -262,13 +272,34 @@ impl RestateCluster {
         .await?;
 
         // reconcile_compute returns Ok only once every pod is ready
-        Ok(reconcile_log_replication(
+        let Some(cluster) = self
+            .spec
+            .cluster
+            .as_ref()
+            .filter(|c| c.operator_reaches_nodes())
+        else {
+            return Ok(None);
+        };
+        match reconcile_log_replication(
             name,
             &ctx.cluster_dns,
             self.spec.compute.replicas.unwrap_or(1),
-            self.spec.cluster.as_ref().and_then(|c| c.log_replication),
+            cluster.log_replication,
         )
-        .await)
+        .await
+        {
+            Ok(log_replication) => {
+                Ok(
+                    log_replication.map(|log_replication| RestateClusterObserved {
+                        log_replication: Some(log_replication),
+                    }),
+                )
+            }
+            Err(e) => {
+                warn!(error = %e, "Could not read log replication");
+                Ok(self.status.as_ref().and_then(|s| s.observed.clone()))
+            }
+        }
     }
 
     /// Note the suspension in the status, and leave everything else alone.
@@ -341,18 +372,14 @@ impl RestateCluster {
 
         // Track whether we should set provisioned = true in status
         let mut set_provisioned = false;
-        let mut log_replication = None;
+        // Kept unless this reconcile gets as far as reading it
+        let mut observed = self.status.as_ref().and_then(|s| s.observed.clone());
 
         let (result, message, reason, status) = match self.reconcile(ctx, &name).await {
-            Ok(outcome) => {
-                // If no events were received, check back every 5 minutes, or sooner while a log
-                // replication change is held
-                let action = if outcome.held() {
-                    Action::requeue(Duration::from_secs(30))
-                } else {
-                    Action::requeue(Duration::from_secs(5 * 60))
-                };
-                log_replication = Some(outcome);
+            Ok(reconciled) => {
+                observed = reconciled;
+                // If no events were received, check back every 5 minutes
+                let action = Action::requeue(Duration::from_secs(5 * 60));
 
                 (
                     Ok(action),
@@ -414,52 +441,31 @@ impl RestateCluster {
             }
         };
 
-        let existing_condition = |r#type: &str| {
-            self.status
-                .as_ref()
-                .and_then(|s| s.conditions.as_ref())
-                .and_then(|c| c.iter().find(|cond| cond.r#type == r#type))
-        };
+        let existing_ready = self
+            .status
+            .as_ref()
+            .and_then(|s| s.conditions.as_ref())
+            .and_then(|c| c.iter().find(|cond| cond.r#type == "Ready"));
         let now = k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(Utc::now());
-        let condition = |r#type: &str, status: String, reason: String, message: String| {
-            let existing = existing_condition(r#type);
-            RestateClusterCondition {
-                // update transition time if the status has at all changed
-                last_transition_time: Some(match existing {
-                    Some(e) if e.status == status => e
-                        .last_transition_time
-                        .clone()
-                        .unwrap_or_else(|| now.clone()),
-                    _ => now.clone(),
-                }),
-                message: Some(message),
-                reason: Some(reason),
-                status,
-                r#type: r#type.into(),
-            }
+
+        let mut ready = RestateClusterCondition {
+            last_transition_time: Some(
+                existing_ready
+                    .and_then(|r| r.last_transition_time.clone())
+                    .unwrap_or_else(|| now.clone()),
+            ),
+            message: Some(message),
+            reason: Some(reason),
+            status,
+            r#type: "Ready".into(),
         };
 
-        let ready = condition("Ready", status, reason, message);
+        if existing_ready.map(|r| &r.status) != Some(&ready.status) {
+            // update transition time if the status has at all changed
+            ready.last_transition_time = Some(now)
+        }
+
         let ready_status = ready.status.clone();
-
-        let (synced_status, synced_reason, synced_message) = match &log_replication {
-            Some(outcome) => (
-                outcome.status.into(),
-                outcome.reason.into(),
-                outcome.message.clone(),
-            ),
-            None => (
-                "Unknown".into(),
-                "LogReplicationNotEvaluated".into(),
-                "This reconcile stopped before log replication; see the Ready condition".into(),
-            ),
-        };
-        let log_replication_synced = condition(
-            LOG_REPLICATION_SYNCED_CONDITION,
-            synced_status,
-            synced_reason,
-            synced_message,
-        );
 
         // Preserve the provisioned status from the existing status, or set it if we just provisioned
         let provisioned = if set_provisioned {
@@ -467,24 +473,13 @@ impl RestateCluster {
         } else {
             self.status.as_ref().and_then(|s| s.provisioned)
         };
-        let observed = log_replication
-            .and_then(|outcome| outcome.observed)
-            .or_else(|| {
-                self.status
-                    .as_ref()
-                    .and_then(|s| s.observed.as_ref())
-                    .and_then(|o| o.log_replication)
-            })
-            .map(|log_replication| RestateClusterObserved {
-                log_replication: Some(log_replication),
-            });
         let new_status = Patch::Apply(json!({
             "apiVersion": "restate.dev/v1",
             "kind": "RestateCluster",
             "status": RestateClusterStatus {
                 // Replacing the whole list is what clears the `Reconciling` condition after
                 // a suspension.
-                conditions: Some(vec![ready, log_replication_synced]),
+                conditions: Some(vec![ready]),
                 reconciliation: Some(state_after_reconcile(
                     self.status.as_ref().and_then(|s| s.reconciliation),
                     &ready_status,

@@ -319,7 +319,7 @@ class Condition {
   /// Status is the status of the condition. Can be True, False, Unknown.
   status: String
 
-  /// Type of the condition, known values are (`Ready`, `LogReplicationSynced`).
+  /// Type of the condition, known values are (`Ready`).
   type: String
 }
 

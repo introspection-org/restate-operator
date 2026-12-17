@@ -4,7 +4,7 @@
 //
 // Simplified version for operator use - only includes the ProvisionCluster and GetIdent RPCs.
 // GetIdent, IdentResponse, NodeStatus and LogServerStatus are copied from
-// https://github.com/restatedev/restate/blob/v1.8.2-rc.3/crates/core/protobuf/node_ctl_svc.proto
+// https://github.com/restatedev/restate/blob/v1.8.2/crates/core/protobuf/node_ctl_svc.proto
 // and crates/types/protobuf/restate/common.proto, keeping only the fields the operator reads.
 
 syntax = "proto3";

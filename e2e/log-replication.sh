@@ -3,12 +3,9 @@
 # e2e driver for spec.cluster.logReplication (restatedev/restate-operator#195).
 #
 # Provisions three nodes at log replication 1 and raises them to 2 with an
-# invocation in flight. Each change is asserted as Restate's "Growing clusters"
+# invocation in flight. The raise is asserted as Restate's "Growing clusters"
 # procedure checks it (https://docs.restate.dev/server/clusters#growing-clusters):
 # `restatectl config get` and every log in `restatectl logs list`.
-#
-# The read-only scenario needs Restate 1.8.2+, which reports storage state
-# through GetIdent (restatedev/restate#5623); it is skipped on older servers.
 #
 # Prerequisites on PATH: kind, kubectl, helm, docker, jq, just, curl.
 #
@@ -22,8 +19,7 @@ set -euo pipefail
 
 CLUSTER_NAME="${CLUSTER_NAME:-restate-log-replication-e2e}"
 RESTATE_IMAGE="${RESTATE_IMAGE:-restatedev/restate:1.7}"
-RD_NAME="${RD_NAME:-greeter}"
-# Must outlast the change and the log reconfiguration.
+# Must outlast the raise and the log reconfiguration.
 INFLIGHT_SECONDS="${INFLIGHT_SECONDS:-90}"
 INGRESS_PORT="${INGRESS_PORT:-18082}"
 ADMIN_PORT="${ADMIN_PORT:-19072}"
@@ -31,7 +27,7 @@ ADMIN_PORT="${ADMIN_PORT:-19072}"
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap e2e_trap_cleanup EXIT
 
-# ---- Restate-side queries (the assertions that matter) --------------------
+# ---- Restate-side queries -------------------------------------------------
 # Each swallows its own failure, so wait_until treats "failed" as "not yet".
 rctl() { kc -n "$RESTATE_NS" exec restate-0 -- restatectl "$@" 2>/dev/null || true; }
 
@@ -50,26 +46,9 @@ all_logs_at() {
   [[ "$matching" == "$(wc -l <<<"$rows")" ]]
 }
 
-node_id() { rctl nodes list | awk -v n="$1" '$3 == n { print $1 }' | head -n1; }
-
 greet_answers() {
   curl -sSf --max-time 10 "localhost:${INGRESS_PORT}/Greeter/greet" \
     -H 'content-type: application/json' -d '"probe"' 2>/dev/null | jq -e '.message' >/dev/null
-}
-
-# A slowGreet held open across a change; its response proves it completed.
-INFLIGHT_FILE=""; INFLIGHT_PID=""
-start_inflight() {
-  INFLIGHT_FILE="$(mktemp)"
-  curl -sS --max-time $((INFLIGHT_SECONDS + 120)) "localhost:${INGRESS_PORT}/Greeter/slowGreet" \
-    -H 'content-type: application/json' \
-    -d "{\"name\":\"inflight\",\"delaySeconds\":${INFLIGHT_SECONDS}}" >"$INFLIGHT_FILE" 2>&1 &
-  INFLIGHT_PID=$!
-  info "invocation in flight for ${INFLIGHT_SECONDS}s"
-}
-inflight_completed() {
-  wait "$INFLIGHT_PID" 2>/dev/null || true
-  jq -e '.message' "$INFLIGHT_FILE" >/dev/null 2>&1
 }
 
 dump_diagnostics() {
@@ -82,15 +61,6 @@ dump_diagnostics() {
     # shellcheck disable=SC2086 # split the subcommand into words
     rctl ${cmd} | sed 's/^/  /'
   done
-  # Bifrost logs each reconfiguration attempt as "[Auto Improvement]".
-  local i
-  for i in 0 1 2; do
-    echo "  ### restate-${i} log reconfiguration"
-    kc -n "$RESTATE_NS" logs "restate-${i}" 2>/dev/null \
-      | grep -E 'Auto Improvement|reconfigur|Insufficient' | tail -n 20 | sed 's/^/  /' || true
-  done
-  echo "  ### operator log replication lines"
-  operator_logs 2000 2>&1 | grep 'reconcilers::log_replication' | tail -n 20 | sed 's/^/  /' || true
   echo "  ### operator logs (tail 80)"
   operator_logs 80 2>&1 | sed 's/^/  /' || true
 }
@@ -98,49 +68,7 @@ dump_diagnostics() {
 # ---- operator status ------------------------------------------------------
 rc_json() { kc get restatecluster restate -o json 2>/dev/null || true; }
 observed() { rc_json | jq -r '.status.observed.logReplication // empty'; }
-synced_reason() {
-  rc_json | jq -r '.status.conditions[]? | select(.type == "LogReplicationSynced") | .reason'
-}
-synced_message() {
-  rc_json | jq -r '.status.conditions[]? | select(.type == "LogReplicationSynced") | .message'
-}
-synced_reason_is() { [[ "$(synced_reason)" == "$1" ]]; }
-# One read, so the reason and observed come from the same status write.
-synced_at() {
-  rc_json | jq -e --argjson n "$1" '.status.observed.logReplication == $n and
-    any(.status.conditions[]?; .type == "LogReplicationSynced" and .reason == "LogReplicationSynced")' >/dev/null
-}
-
-set_log_replication() {
-  kc patch restatecluster restate --type=merge -p "{\"spec\":{\"cluster\":{\"logReplication\":$1}}}" >/dev/null
-}
-
-set_storage_state() {
-  kc -n "$RESTATE_NS" exec restate-0 -- restatectl nodes set-storage-state \
-    --nodes "$1" --storage-state "$2" --yes >/dev/null || die "could not set $1 $2"
-}
-
-# A node held read-only is restored only once the invocation is in flight,
-# so the change it releases happens under it.
-HELD_NODE=""
-change_with_inflight() {
-  local n="$1" what="$2" start
-  start_inflight
-  start=$(date +%s)
-  set_log_replication "$n"
-  if [[ -n "$HELD_NODE" ]]; then set_storage_state "$HELD_NODE" read-write; HELD_NODE=""; fi
-  if wait_until "LogReplicationSynced at ${n}" 300 synced_at "$n" && config_is "$n"; then
-    pass "LogReplicationSynced at {node: ${n}} $(( $(date +%s) - start ))s after the change"
-    all_logs_at "$n" && pass "every log is at {node: ${n}} once Synced" \
-      || fail "Synced ($(synced_message)), but logs not all at {node: ${n}}: $(rctl logs list)"
-  else
-    fail "reason '$(synced_reason)', Restate at $(config_log_replication)"
-  fi
-  greet_answers && pass "Greeter answers after the ${what}" || fail "Greeter does not answer after the ${what}"
-  inflight_completed \
-    && pass "the invocation in flight across the ${what} completed" \
-    || fail "the invocation in flight did not complete: $(cat "$INFLIGHT_FILE")"
-}
+observed_is() { [[ "$(observed)" == "$1" ]]; }
 
 # The API server rejects the manifest or patch; the message names the field.
 rejected() {
@@ -208,27 +136,27 @@ if wait_until "Restate to report log replication 1" 180 config_is 1 \
 else
   fail "Restate reports $(config_log_replication); logs: $(rctl logs list)"
 fi
-wait_until "LogReplicationSynced at 1" 120 synced_at 1 \
-  && pass "status reports observed 1, LogReplicationSynced" \
-  || fail "status: observed '$(observed)', reason '$(synced_reason)'"
+wait_until "observed 1" 120 observed_is 1 \
+  && pass "status reports observed 1" \
+  || fail "status: observed '$(observed)'"
 
 kc -n "$APP_NS" apply -f - >/dev/null <<YAML
 apiVersion: restate.dev/v1beta1
 kind: RestateDeployment
 metadata:
-  name: ${RD_NAME}
+  name: greeter
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: ${RD_NAME}
+      app: greeter
   restate:
     register:
       cluster: restate
   template:
     metadata:
       labels:
-        app: ${RD_NAME}
+        app: greeter
     spec:
       containers:
         - name: service
@@ -245,26 +173,29 @@ wait_until "Greeter to answer" 240 greet_answers \
   || die "Greeter never answered; nothing below can be asserted"
 
 # ===========================================================================
-step "Scenario: a log-server that is not read-write holds a raise"
-SERVER_VERSION="$(curl -sS "localhost:${ADMIN_PORT}/version" 2>/dev/null | jq -r '.version // "unknown"' 2>/dev/null || echo unknown)"
-info "Restate server version: ${SERVER_VERSION}"
-if [[ "$(printf '%s\n' 1.8.2 "${SERVER_VERSION%%-*}" | sort -V | head -n1)" != 1.8.2 ]]; then
-  warn "Restate ${SERVER_VERSION} reports no storage state through GetIdent; skipped"
-else
-  HELD_NODE="$(node_id restate-2)"
-  set_storage_state "$HELD_NODE" read-only
-  set_log_replication 2
-  if wait_until "LogReplicationChangeBlocked" 120 synced_reason_is LogReplicationChangeBlocked \
-     && config_is 1; then
-    pass "the raise is held while ${HELD_NODE} is read-only; Restate still at {node: 1}"
-  else
-    fail "reason '$(synced_reason)', Restate at $(config_log_replication)"
-  fi
-fi
-
-# ===========================================================================
 step "Scenario: raise to 2 with an invocation in flight"
-change_with_inflight 2 raise
+# A slowGreet held open across the raise; its response proves it completed.
+INFLIGHT_FILE="$(mktemp)"
+curl -sS --max-time $((INFLIGHT_SECONDS + 120)) "localhost:${INGRESS_PORT}/Greeter/slowGreet" \
+  -H 'content-type: application/json' \
+  -d "{\"name\":\"inflight\",\"delaySeconds\":${INFLIGHT_SECONDS}}" >"$INFLIGHT_FILE" 2>&1 &
+INFLIGHT_PID=$!
+sleep 5   # let it reach the server
+start=$(date +%s)
+kc patch restatecluster restate --type=merge -p '{"spec":{"cluster":{"logReplication":2}}}' >/dev/null
+if wait_until "observed 2" 300 observed_is 2 && config_is 2; then
+  pass "Restate and status at {node: 2} $(( $(date +%s) - start ))s after the raise"
+else
+  fail "observed '$(observed)', Restate at $(config_log_replication)"
+fi
+wait_until "every log at {node: 2}" 300 all_logs_at 2 \
+  && pass "every log at {node: 2} $(( $(date +%s) - start ))s after the raise" \
+  || fail "logs not all at {node: 2}: $(rctl logs list)"
+greet_answers && pass "Greeter answers after the raise" || fail "Greeter does not answer after the raise"
+wait "$INFLIGHT_PID" 2>/dev/null || true
+jq -e '.message' "$INFLIGHT_FILE" >/dev/null 2>&1 \
+  && pass "the invocation in flight across the raise completed" \
+  || fail "the invocation in flight did not complete: $(cat "$INFLIGHT_FILE")"
 
 # ===========================================================================
 step "Scenario: a decrease is rejected"
@@ -274,17 +205,6 @@ if rejected kc patch restatecluster restate --type=merge \
 else
   fail "the API server accepted lowering log replication to 1"
 fi
-
-# ===========================================================================
-step "Scenario: with the field unset, status still reports Restate's value"
-kc patch restatecluster restate --type=json -p '[{"op":"remove","path":"/spec/cluster/logReplication"}]' >/dev/null
-if wait_until "LogReplicationAtSafeMaximum" 120 synced_reason_is LogReplicationAtSafeMaximum \
-   && [[ "$(observed)" == 2 ]]; then
-  pass "observed 2, at the safe maximum for three log-servers"
-else
-  fail "observed '$(observed)', reason '$(synced_reason)'"
-fi
-config_is 2 && pass "Restate left at {node: 2}" || fail "Restate at $(config_log_replication)"
 
 # ===========================================================================
 e2e_results

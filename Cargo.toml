@@ -54,8 +54,6 @@ telemetry = ["opentelemetry-otlp"]
 [dependencies]
 anyhow = "1.0.100"
 actix-web = { version = "4.12.1", default-features = false, features = ["macros"] }
-arrow-array = { version = "60.2.0", default-features = false }
-arrow-ipc = { version = "60.2.0", default-features = false }
 chrono = { version = "0.4.42", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 fnv = "1.0.7"
