@@ -11,7 +11,7 @@ is copied to.
   there are at least `2 * logReplication - 1` log-servers. It cannot be decreased, and
   `spec.compute.replicas` must be at least `2 * logReplication - 1`.
 - On every cluster, the operator reads the live value into
-  `status.observed.logReplication` on each reconcile that finds every pod ready. Restate then
+  `status.observed.logReplication` on each reconcile. Restate then
   moves each log to a raised value separately.
 
 ### Why This Matters

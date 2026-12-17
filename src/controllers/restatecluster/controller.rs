@@ -187,12 +187,7 @@ fn error_policy<K, C>(_rc: Arc<K>, _error: &Error, _ctx: C) -> Action {
 
 impl RestateCluster {
     // Reconcile (for non-finalizer related changes)
-    /// Returns `status.observed`.
-    async fn reconcile(
-        &self,
-        ctx: Arc<Context>,
-        name: &str,
-    ) -> Result<Option<RestateClusterObserved>> {
+    async fn reconcile(&self, ctx: Arc<Context>, name: &str) -> Result<()> {
         let client = ctx.client.clone();
         let nss: Api<Namespace> = Api::all(client.clone());
 
@@ -264,27 +259,7 @@ impl RestateCluster {
         )
         .await?;
 
-        // reconcile_compute returns Ok only once every pod is ready
-        match reconcile_log_replication(
-            name,
-            &ctx.cluster_dns,
-            self.spec.compute.replicas.unwrap_or(1),
-            self.spec.cluster.as_ref().and_then(|c| c.log_replication),
-        )
-        .await
-        {
-            Ok(log_replication) => {
-                Ok(
-                    log_replication.map(|log_replication| RestateClusterObserved {
-                        log_replication: Some(log_replication),
-                    }),
-                )
-            }
-            Err(e) => {
-                warn!(error = %e, "Could not read log replication");
-                Ok(self.status.as_ref().and_then(|s| s.observed.clone()))
-            }
-        }
+        Ok(())
     }
 
     /// Note the suspension in the status, and leave everything else alone.
@@ -357,12 +332,12 @@ impl RestateCluster {
 
         // Track whether we should set provisioned = true in status
         let mut set_provisioned = false;
-        // Kept unless this reconcile gets as far as reading it
-        let mut observed = self.status.as_ref().and_then(|s| s.observed.clone());
+        // reconcile returns Ok only once every pod is ready
+        let mut all_ready = false;
 
-        let (result, message, reason, status) = match self.reconcile(ctx, &name).await {
-            Ok(reconciled) => {
-                observed = reconciled;
+        let (result, message, reason, status) = match self.reconcile(ctx.clone(), &name).await {
+            Ok(()) => {
+                all_ready = true;
                 // If no events were received, check back every 5 minutes
                 let action = Action::requeue(Duration::from_secs(5 * 60));
 
@@ -423,6 +398,28 @@ impl RestateCluster {
                     "FailedReconcile".into(),
                     "Unknown".into(),
                 )
+            }
+        };
+
+        // Read on each reconcile; changed only when every pod is ready
+        let observed = match reconcile_log_replication(
+            &name,
+            &ctx.cluster_dns,
+            self.spec.compute.replicas.unwrap_or(1),
+            self.spec
+                .cluster
+                .as_ref()
+                .and_then(|c| c.log_replication)
+                .filter(|_| all_ready),
+        )
+        .await
+        {
+            Ok(log_replication) => log_replication.map(|n| RestateClusterObserved {
+                log_replication: Some(n),
+            }),
+            Err(e) => {
+                warn!(error = %e, "Could not read log replication");
+                self.status.as_ref().and_then(|s| s.observed.clone())
             }
         };
 
