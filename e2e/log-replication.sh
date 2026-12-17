@@ -117,18 +117,15 @@ HELD_NODE=""
 change_with_inflight() {
   local n="$1" what="$2" start
   start_inflight
+  start=$(date +%s)
   set_log_replication "$n"
   if [[ -n "$HELD_NODE" ]]; then set_storage_state "$HELD_NODE" read-write; HELD_NODE=""; fi
-  if wait_until "LogReplicationSynced at ${n}" 180 synced_at "$n" && config_is "$n"; then
-    pass "Restate reports log replication {node: ${n}}"
+  if wait_until "LogReplicationSynced at ${n}" 300 synced_at "$n" && config_is "$n"; then
+    pass "LogReplicationSynced at {node: ${n}} $(( $(date +%s) - start ))s after the change"
+    all_logs_at "$n" && pass "every log is at {node: ${n}} once Synced" \
+      || fail "Synced, but logs not all at {node: ${n}}: $(rctl logs list)"
   else
     fail "reason '$(synced_reason)', Restate at $(config_log_replication)"
-  fi
-  start=$(date +%s)
-  if wait_until "every log at {node: ${n}}" 300 all_logs_at "$n"; then
-    pass "every log reconfigured to {node: ${n}} ($(( $(date +%s) - start ))s after the change)"
-  else
-    fail "logs not all at {node: ${n}}: $(rctl logs list)"
   fi
   greet_answers && pass "Greeter answers after the ${what}" || fail "Greeter does not answer after the ${what}"
   inflight_completed \
