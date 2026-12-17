@@ -17,12 +17,12 @@
 #   e2e/log-replication.sh                 # full run, tears the cluster down at the end
 #   KEEP=1 e2e/log-replication.sh          # keep the cluster for inspection
 #   SKIP_BUILD=1 e2e/log-replication.sh    # reuse already-loaded images
-#   RESTATE_IMAGE=restatedev/restate:1.8.2-rc.3 e2e/log-replication.sh
+#   RESTATE_IMAGE=restatedev/restate:1.8.2 e2e/log-replication.sh
 #
 set -euo pipefail
 
 CLUSTER_NAME="${CLUSTER_NAME:-restate-log-replication-e2e}"
-RESTATE_IMAGE="${RESTATE_IMAGE:-restatedev/restate:1.8.1}"
+RESTATE_IMAGE="${RESTATE_IMAGE:-restatedev/restate:1.7}"
 RD_NAME="${RD_NAME:-greeter}"
 # Must outlast the change and the log reconfiguration.
 INFLIGHT_SECONDS="${INFLIGHT_SECONDS:-90}"
