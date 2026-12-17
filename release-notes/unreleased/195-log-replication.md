@@ -10,7 +10,7 @@ is copied to.
   or lowers the live value to it once every node is alive, every log-server ready (and
   `read-write` from Restate v1.8.2), and there are at least `2 * logReplication - 1` log-servers.
   `spec.compute.replicas` must be at least `2 * logReplication - 1`, and one update cannot lower
-  both.
+  both. The field overrides a value set with `restatectl`.
 - With `autoProvision` or the field set, the operator reads the live value into
   `status.observed.logReplication` on each reconcile that finds every pod ready. Restate then
   moves each log to the new value separately.

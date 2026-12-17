@@ -3,9 +3,10 @@
 # e2e driver for spec.cluster.logReplication (restatedev/restate-operator#195).
 #
 # Provisions three nodes at log replication 1, raises them to 2 and lowers them
-# back to 1, each with an invocation in flight. Each change is asserted as
-# Restate's "Growing clusters" procedure checks it (https://docs.restate.dev/server/clusters#growing-clusters):
-# `restatectl config get` and every log in `restatectl logs list`.
+# back to 1, each with an invocation in flight. Each change is asserted with
+# `restatectl config get` and every log in `restatectl logs list`, as Restate's
+# "Growing clusters" procedure checks a raise
+# (https://docs.restate.dev/server/clusters#growing-clusters).
 #
 # Prerequisites on PATH: kind, kubectl, helm, docker, jq, just, curl.
 #

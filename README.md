@@ -190,10 +190,10 @@ With `autoProvision`, `logReplication` is passed to provisioning. With `autoProv
 
 Lowering applies to new segments only, so it does not make a node safe to remove. To shrink a cluster, follow Restate's [Removing Nodes & Shrinking Clusters](https://docs.restate.dev/server/clusters#removing-nodes-%26-shrinking-clusters) procedure, where the operator carries steps 2 and 8:
 
-1. Step 2: lower `logReplication`, and wait until `restatectl logs list` shows the new value on every log. The operator leaves partition replication unchanged; lower it with `restatectl config set --partition-replication` if the remaining nodes need it.
-2. Steps 3 to 7 apply to the pods the StatefulSet removes, the highest-numbered: `restate-<new replicas>` to `restate-<old replicas - 1>`. Find their node IDs by name in `restatectl nodes list`.
-3. Step 8: lower `compute.replicas`.
-4. Step 9: remove the stopped nodes with `restatectl nodes remove`.
+- Step 2: lower `logReplication`, and wait until `restatectl logs list` shows the new value on every log. The operator leaves partition replication unchanged; lower it with `restatectl config set --partition-replication` if the remaining nodes need it.
+- Steps 3 to 7 apply to the pods the StatefulSet removes, the highest-numbered: `restate-<new replicas>` to `restate-<old replicas - 1>`. Find their node IDs by name in `restatectl nodes list`.
+- Step 8: lower `compute.replicas`.
+- Step 9: remove the stopped nodes with `restatectl nodes remove`.
 
 ---
 
