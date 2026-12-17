@@ -30,7 +30,7 @@ async fn connect_node(endpoint: &str) -> Result<Channel, String> {
 
 /// Reads the live log replication and, if `desired` differs, changes it when safe. Returns the
 /// value for `status.observed.logReplication`: None if it is not a node count, Err if unreadable.
-/// Call once every pod is ready.
+/// Pass `desired` only once every pod is ready.
 ///
 /// A change waits for at least 2R-1 log-servers, all alive, ready and read-write (reported from
 /// v1.8.2), so logs keep R copies with R-1 nodes down. SetClusterConfiguration stores any value

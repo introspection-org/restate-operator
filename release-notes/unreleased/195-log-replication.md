@@ -12,7 +12,7 @@ is copied to.
   `spec.compute.replicas` must be at least `2 * logReplication - 1`, and one update cannot lower
   both. The field overrides a value set with `restatectl`.
 - On every cluster, the operator reads the live value into
-  `status.observed.logReplication` on each reconcile that finds every pod ready. Restate then
+  `status.observed.logReplication` on each reconcile. Restate then
   moves each log to the new value separately.
 - Lowering applies to new segments only, so it does not make a node safe to remove; see the README
   for the shrink order.
