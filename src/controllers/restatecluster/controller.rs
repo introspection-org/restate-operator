@@ -240,13 +240,7 @@ impl RestateCluster {
             .await?;
         }
 
-        reconcile_network_policies(
-            &ctx,
-            name,
-            &base_metadata,
-            self.spec.security.as_ref(),
-        )
-        .await?;
+        reconcile_network_policies(&ctx, name, &base_metadata, self.spec.security.as_ref()).await?;
 
         let signing_key = reconcile_signing_key(
             &ctx,
