@@ -57,7 +57,7 @@ use super::reconcilers::azure::{
     AzureWorkloadIdentityConfig, CANARY_JOB_NAME as AZURE_CANARY_JOB_NAME,
 };
 use super::reconcilers::compute::reconcile_compute;
-use super::reconcilers::log_replication::reconcile_log_replication;
+use super::reconcilers::log_replication::{declared_log_replication, reconcile_log_replication};
 use super::reconcilers::network_policies::reconcile_network_policies;
 use super::reconcilers::object_meta;
 use super::reconcilers::signing_key::reconcile_signing_key;
@@ -426,31 +426,54 @@ impl RestateCluster {
             }
         };
 
-        let existing_ready = self
-            .status
-            .as_ref()
-            .and_then(|s| s.conditions.as_ref())
-            .and_then(|c| c.iter().find(|cond| cond.r#type == "Ready"));
         let now = k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(Utc::now());
-
-        let mut ready = RestateClusterCondition {
-            last_transition_time: Some(
-                existing_ready
-                    .and_then(|r| r.last_transition_time.clone())
-                    .unwrap_or_else(|| now.clone()),
-            ),
-            message: Some(message),
-            reason: Some(reason),
-            status,
-            r#type: "Ready".into(),
+        let condition = |r#type: &str, status: String, reason: String, message: String| {
+            let existing = self
+                .status
+                .as_ref()
+                .and_then(|s| s.conditions.as_ref())
+                .and_then(|c| c.iter().find(|cond| cond.r#type == r#type));
+            RestateClusterCondition {
+                // update transition time if the status has at all changed
+                last_transition_time: Some(match existing {
+                    Some(e) if e.status == status => e
+                        .last_transition_time
+                        .clone()
+                        .unwrap_or_else(|| now.clone()),
+                    _ => now.clone(),
+                }),
+                message: Some(message),
+                reason: Some(reason),
+                status,
+                r#type: r#type.into(),
+            }
         };
 
-        if existing_ready.map(|r| &r.status) != Some(&ready.status) {
-            // update transition time if the status has at all changed
-            ready.last_transition_time = Some(now)
-        }
-
+        let ready = condition("Ready", status, reason, message);
         let ready_status = ready.status.clone();
+        let mut conditions = vec![ready];
+        // Restate applies default-replication only at provisioning, so a cluster can serve less
+        // than it declares with nothing else reporting it.
+        if let (Some(live), Some((declared, source))) = (
+            observed.as_ref().and_then(|o| o.log_replication),
+            declared_log_replication(&self.spec),
+        ) {
+            conditions.push(if live == declared {
+                condition(
+                    "LogReplicationSynced",
+                    "True".into(),
+                    "LogReplicationSynced".into(),
+                    format!("Log replication is {live}, as {source} declares"),
+                )
+            } else {
+                condition(
+                    "LogReplicationSynced",
+                    "False".into(),
+                    "LogReplicationDiffers".into(),
+                    format!("Log replication is {live}; {source} declares {declared}"),
+                )
+            });
+        }
 
         // Preserve the provisioned status from the existing status, or set it if we just provisioned
         let provisioned = if set_provisioned {
@@ -464,7 +487,7 @@ impl RestateCluster {
             "status": RestateClusterStatus {
                 // Replacing the whole list is what clears the `Reconciling` condition after
                 // a suspension.
-                conditions: Some(vec![ready]),
+                conditions: Some(conditions),
                 reconciliation: Some(state_after_reconcile(
                     self.status.as_ref().and_then(|s| s.reconciliation),
                     &ready_status,

@@ -425,6 +425,6 @@ pub struct RestateClusterCondition {
     /// Status is the status of the condition. Can be True, False, Unknown.
     pub status: String,
 
-    /// Type of the condition, known values are (`Ready`).
+    /// Type of the condition, known values are (`Ready`, `LogReplicationSynced`).
     pub r#type: String,
 }

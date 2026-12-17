@@ -207,4 +207,15 @@ else
 fi
 
 # ===========================================================================
+step "Scenario: with the field unset, a live value above the declared one is reported"
+# The config sets no default-replication, so Restate's default of 1 is declared against a live 2.
+kc patch restatecluster restate --type=json -p '[{"op":"remove","path":"/spec/cluster/logReplication"}]' >/dev/null
+differs() {
+  rc_json | jq -e 'any(.status.conditions[]?; .type == "LogReplicationSynced" and .reason == "LogReplicationDiffers")' >/dev/null
+}
+wait_until "LogReplicationDiffers" 120 differs && config_is 2 \
+  && pass "LogReplicationSynced reports the difference; Restate left at {node: 2}" \
+  || fail "conditions: $(rc_json | jq -c '.status.conditions'); Restate at $(config_log_replication)"
+
+# ===========================================================================
 e2e_results

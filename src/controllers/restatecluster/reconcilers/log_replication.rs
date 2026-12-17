@@ -1,4 +1,6 @@
 use tonic::transport::Channel;
+
+use crate::resources::restateclusters::RestateClusterSpec;
 use tracing::{info, warn};
 
 // The generated cluster_ctrl code refers to its sibling package as super::node_ctl_svc
@@ -129,6 +131,39 @@ fn check_raise_safe(idents: &[IdentResponse], desired: i32) -> Result<(), String
     Ok(())
 }
 
+/// The log replication the cluster declares, and where: `spec.cluster.logReplication`, else
+/// Restate's `default-replication` from `RESTATE_DEFAULT_REPLICATION` or `spec.config`, else its
+/// default of 1. None if the declared value is not a node count.
+pub fn declared_log_replication(spec: &RestateClusterSpec) -> Option<(i32, &'static str)> {
+    if let Some(n) = spec.cluster.as_ref().and_then(|c| c.log_replication) {
+        return Some((n, "spec.cluster.logReplication"));
+    }
+    // The environment variable takes precedence over the config file
+    if let Some(value) = spec
+        .compute
+        .env
+        .iter()
+        .flatten()
+        .find(|e| e.name == "RESTATE_DEFAULT_REPLICATION")
+        .and_then(|e| e.value.as_deref())
+    {
+        return replication_value(value).map(|n| (n, "RESTATE_DEFAULT_REPLICATION"));
+    }
+    let config: Option<toml::Value> = spec.config.as_deref().and_then(|c| toml::from_str(c).ok());
+    match config.as_ref().and_then(|c| c.get("default-replication")) {
+        Some(toml::Value::Integer(n)) => i32::try_from(*n).ok().map(|n| (n, "default-replication")),
+        Some(toml::Value::String(s)) => replication_value(s).map(|n| (n, "default-replication")),
+        Some(_) => None,
+        None => Some((1, "Restate's default for default-replication")),
+    }
+}
+
+/// A replication value as Restate's configuration takes it, e.g. `2` or `{node: 2}`.
+fn replication_value(value: &str) -> Option<i32> {
+    let value = value.trim();
+    value.parse().ok().or_else(|| node_replication(value))
+}
+
 /// Parses a replication property as Restate prints it, e.g. `{node: 2}`, into its node count.
 /// Returns None if it has another scope, such as `{node: 3, zone: 2}`.
 fn node_replication(property: &str) -> Option<i32> {
@@ -198,6 +233,36 @@ mod tests {
         );
         nodes[1].storage_state = None;
         assert!(check_raise_safe(&nodes, 2).is_err());
+    }
+
+    #[test]
+    fn declared_log_replication_follows_the_field_then_env_then_config() {
+        let spec = |field: Option<i32>, env: Option<&str>, config: Option<&str>| {
+            let mut spec: RestateClusterSpec = serde_json::from_value(serde_json::json!({
+                "storage": {"storageRequestBytes": 1},
+                "compute": {"image": "restate"},
+            }))
+            .unwrap();
+            spec.cluster = field.map(|n| crate::resources::restateclusters::Cluster {
+                log_replication: Some(n),
+                ..Default::default()
+            });
+            spec.compute.env = env.map(|v| {
+                vec![k8s_openapi::api::core::v1::EnvVar {
+                    name: "RESTATE_DEFAULT_REPLICATION".into(),
+                    value: Some(v.into()),
+                    ..Default::default()
+                }]
+            });
+            spec.config = config.map(Into::into);
+            declared_log_replication(&spec).map(|(n, _)| n)
+        };
+        assert_eq!(spec(None, None, None), Some(1));
+        assert_eq!(spec(None, None, Some("default-replication = 2")), Some(2));
+        assert_eq!(spec(None, None, Some("default-replication = \"{node: 3}\"")), Some(3));
+        assert_eq!(spec(None, Some("2"), Some("default-replication = 3")), Some(2));
+        assert_eq!(spec(Some(3), Some("2"), None), Some(3));
+        assert_eq!(spec(None, None, Some("default-replication = \"{zone: 2}\"")), None);
     }
 
     #[test]

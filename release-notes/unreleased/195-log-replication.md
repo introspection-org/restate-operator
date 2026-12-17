@@ -13,6 +13,9 @@ is copied to.
 - On every cluster, the operator reads the live value into
   `status.observed.logReplication` on each reconcile that finds every pod ready. Restate then
   moves each log to a raised value separately.
+- A new `LogReplicationSynced` condition is `False` with reason `LogReplicationDiffers` while the
+  live value differs from the declared one: the field, else `default-replication`, else 1.
+  Restate applies `default-replication` only at provisioning. `Ready` does not depend on it.
 
 ### Why This Matters
 A cluster scaled from one node to three kept writing one copy of each record. Restate stores any
