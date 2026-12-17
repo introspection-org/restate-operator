@@ -85,6 +85,28 @@ inflight_completed() {
   jq -e '.message' "$INFLIGHT_FILE" >/dev/null 2>&1
 }
 
+dump_diagnostics() {
+  echo "${YELLOW}--- diagnostics ---${RST}"
+  echo "  ### RestateCluster status"
+  rc_json | jq '.status' 2>&1 | sed 's/^/  /' || true
+  local cmd
+  for cmd in "status" "partitions list" "logs list" "nodes list --extra"; do
+    echo "  ### restatectl ${cmd}"
+    # shellcheck disable=SC2086 # split the subcommand into words
+    rctl ${cmd} | sed 's/^/  /'
+  done
+  # Bifrost's watchdog moves each log to a new replication on the node that
+  # prefers writing it, and logs each attempt as "[Auto Improvement]".
+  local i
+  for i in 0 1 2; do
+    echo "  ### restate-${i} log reconfiguration"
+    kc -n "$RESTATE_NS" logs "restate-${i}" 2>/dev/null \
+      | grep -E 'Auto Improvement|reconfigur|Insufficient' | tail -n 20 | sed 's/^/  /' || true
+  done
+  echo "  ### operator logs (tail 80)"
+  operator_logs 80 2>&1 | sed 's/^/  /' || true
+}
+
 # ---- operator status ------------------------------------------------------
 rc_json() { kc get restatecluster restate -o json 2>/dev/null || true; }
 observed() { rc_json | jq -r '.status.observed.logReplication // empty'; }
