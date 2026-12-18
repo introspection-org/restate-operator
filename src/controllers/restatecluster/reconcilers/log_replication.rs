@@ -28,11 +28,11 @@ async fn connect_node(endpoint: &str) -> Result<Channel, String> {
         .map_err(|e| format!("{endpoint}: {e}"))
 }
 
-/// Reads the live log replication and, if `desired` is higher, raises it when safe. Returns the
+/// Reads the live log replication and, if `desired` differs, changes it when safe. Returns the
 /// value for `status.observed.logReplication`: None if it is not a node count, Err if unreadable.
 /// Pass `desired` only once every pod is ready.
 ///
-/// A raise waits for at least 2R-1 log-servers, all alive, ready and read-write (reported from
+/// A change waits for at least 2R-1 log-servers, all alive, ready and read-write (reported from
 /// v1.8.2), so logs keep R copies with R-1 nodes down. SetClusterConfiguration stores any value
 /// unchecked, and a log moved to a value too few log-servers can meet stays sealed.
 pub async fn reconcile_log_replication(
@@ -62,7 +62,7 @@ pub async fn reconcile_log_replication(
         return Ok(None);
     };
 
-    let Some(desired) = desired.filter(|&desired| desired > current) else {
+    let Some(desired) = desired.filter(|&desired| desired != current) else {
         return Ok(Some(current));
     };
 
@@ -75,8 +75,8 @@ pub async fn reconcile_log_replication(
             .map_err(|status| format!("GetIdent on {endpoint}: {status}"))?;
         idents.push(ident.into_inner());
     }
-    if let Err(reason) = check_raise_safe(&idents, desired) {
-        warn!(from = current, to = desired, %reason, "Holding log replication raise");
+    if let Err(reason) = check_change_safe(&idents, desired) {
+        warn!(from = current, to = desired, %reason, "Holding log replication change");
         return Ok(Some(current));
     }
 
@@ -91,12 +91,12 @@ pub async fn reconcile_log_replication(
         })
         .await
         .map_err(|status| status.to_string())?;
-    info!(from = current, to = desired, "Raised log replication");
+    info!(from = current, to = desired, "Changed log replication");
     Ok(Some(desired))
 }
 
-/// Returns why raising log replication to `desired` is unsafe, given every node's GetIdent.
-fn check_raise_safe(idents: &[IdentResponse], desired: i32) -> Result<(), String> {
+/// Returns why changing log replication to `desired` is unsafe, given every node's GetIdent.
+fn check_change_safe(idents: &[IdentResponse], desired: i32) -> Result<(), String> {
     let mut log_servers = 0;
     for (i, ident) in idents.iter().enumerate() {
         if ident.status() != NodeStatus::Alive {
@@ -168,11 +168,11 @@ mod tests {
     }
 
     #[test]
-    fn raise_needs_2r_minus_1_log_servers() {
+    fn change_needs_2r_minus_1_log_servers() {
         let three = vec![node("1.8.2", true, Some(READ_WRITE)); 3];
-        assert!(check_raise_safe(&three, 2).is_ok());
+        assert!(check_change_safe(&three, 2).is_ok());
         assert!(
-            check_raise_safe(&three, 3)
+            check_change_safe(&three, 3)
                 .unwrap_err()
                 .contains("needs at least 5")
         );
@@ -181,39 +181,39 @@ mod tests {
         let mut mixed = three.clone();
         mixed[2] = node("1.8.2", false, None);
         assert!(
-            check_raise_safe(&mixed, 2)
+            check_change_safe(&mixed, 2)
                 .unwrap_err()
                 .contains("2 log-servers")
         );
     }
 
     #[test]
-    fn raise_needs_every_log_server_read_write_where_reported() {
+    fn change_needs_every_log_server_read_write_where_reported() {
         let mut nodes = vec![node("1.8.2", true, Some(READ_WRITE)); 3];
         nodes[1].storage_state = Some("read-only".into());
         assert!(
-            check_raise_safe(&nodes, 2)
+            check_change_safe(&nodes, 2)
                 .unwrap_err()
                 .contains("read-only")
         );
         nodes[1].storage_state = None;
-        assert!(check_raise_safe(&nodes, 2).is_err());
+        assert!(check_change_safe(&nodes, 2).is_err());
     }
 
     #[test]
     fn older_servers_fall_back_to_readiness() {
         let mut nodes = vec![node("", true, None); 3];
-        assert!(check_raise_safe(&nodes, 2).is_ok());
+        assert!(check_change_safe(&nodes, 2).is_ok());
         nodes[0].log_server_status = LogServerStatus::StartingUp.into();
         assert!(
-            check_raise_safe(&nodes, 2)
+            check_change_safe(&nodes, 2)
                 .unwrap_err()
                 .contains("StartingUp")
         );
         nodes[0].log_server_status = LogServerStatus::Ready.into();
         nodes[2].status = NodeStatus::StartingUp.into();
         assert!(
-            check_raise_safe(&nodes, 2)
+            check_change_safe(&nodes, 2)
                 .unwrap_err()
                 .contains("restate-2")
         );

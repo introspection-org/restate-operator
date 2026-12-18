@@ -2,10 +2,11 @@
 #
 # e2e driver for spec.cluster.logReplication (restatedev/restate-operator#195).
 #
-# Provisions three nodes at log replication 1 and raises them to 2 with an
-# invocation in flight. The raise is asserted as Restate's "Growing clusters"
-# procedure checks it (https://docs.restate.dev/server/clusters#growing-clusters):
-# `restatectl config get` and every log in `restatectl logs list`.
+# Provisions three nodes at log replication 1, raises them to 2 and lowers them
+# back to 1, each with an invocation in flight. Each change is asserted with
+# `restatectl config get` and every log in `restatectl logs list`, as Restate's
+# "Growing clusters" procedure checks a raise
+# (https://docs.restate.dev/server/clusters#growing-clusters).
 #
 # Prerequisites on PATH: kind, kubectl, helm, docker, jq, just, curl.
 #
@@ -19,7 +20,7 @@ set -euo pipefail
 
 CLUSTER_NAME="${CLUSTER_NAME:-restate-log-replication-e2e}"
 RESTATE_IMAGE="${RESTATE_IMAGE:-restatedev/restate:1.7}"
-# Must outlast the raise and the log reconfiguration.
+# Must outlast a change and the log reconfiguration.
 INFLIGHT_SECONDS="${INFLIGHT_SECONDS:-90}"
 INGRESS_PORT="${INGRESS_PORT:-18082}"
 ADMIN_PORT="${ADMIN_PORT:-19072}"
@@ -69,6 +70,32 @@ dump_diagnostics() {
 rc_json() { kc get restatecluster restate -o json 2>/dev/null || true; }
 observed() { rc_json | jq -r '.status.observed.logReplication // empty'; }
 observed_is() { [[ "$(observed)" == "$1" ]]; }
+
+# A slowGreet held open across a change; its response proves it completed.
+change_with_inflight() {
+  local n="$1" what="$2" start file pid
+  file="$(mktemp)"
+  curl -sS --max-time $((INFLIGHT_SECONDS + 120)) "localhost:${INGRESS_PORT}/Greeter/slowGreet" \
+    -H 'content-type: application/json' \
+    -d "{\"name\":\"inflight\",\"delaySeconds\":${INFLIGHT_SECONDS}}" >"$file" 2>&1 &
+  pid=$!
+  sleep 5   # let it reach the server
+  start=$(date +%s)
+  kc patch restatecluster restate --type=merge -p "{\"spec\":{\"cluster\":{\"logReplication\":${n}}}}" >/dev/null
+  if wait_until "observed ${n}" 300 observed_is "$n" && config_is "$n"; then
+    pass "Restate and status at {node: ${n}} $(( $(date +%s) - start ))s after the ${what}"
+  else
+    fail "observed '$(observed)', Restate at $(config_log_replication)"
+  fi
+  wait_until "every log at {node: ${n}}" 300 all_logs_at "$n" \
+    && pass "every log at {node: ${n}} $(( $(date +%s) - start ))s after the ${what}" \
+    || fail "logs not all at {node: ${n}}: $(rctl logs list)"
+  greet_answers && pass "Greeter answers after the ${what}" || fail "Greeter does not answer after the ${what}"
+  wait "$pid" 2>/dev/null || true
+  jq -e '.message' "$file" >/dev/null 2>&1 \
+    && pass "the invocation in flight across the ${what} completed" \
+    || fail "the invocation in flight did not complete: $(cat "$file")"
+}
 
 # The API server rejects the manifest or patch; the message names the field.
 rejected() {
@@ -174,37 +201,20 @@ wait_until "Greeter to answer" 240 greet_answers \
 
 # ===========================================================================
 step "Scenario: raise to 2 with an invocation in flight"
-# A slowGreet held open across the raise; its response proves it completed.
-INFLIGHT_FILE="$(mktemp)"
-curl -sS --max-time $((INFLIGHT_SECONDS + 120)) "localhost:${INGRESS_PORT}/Greeter/slowGreet" \
-  -H 'content-type: application/json' \
-  -d "{\"name\":\"inflight\",\"delaySeconds\":${INFLIGHT_SECONDS}}" >"$INFLIGHT_FILE" 2>&1 &
-INFLIGHT_PID=$!
-sleep 5   # let it reach the server
-start=$(date +%s)
-kc patch restatecluster restate --type=merge -p '{"spec":{"cluster":{"logReplication":2}}}' >/dev/null
-if wait_until "observed 2" 300 observed_is 2 && config_is 2; then
-  pass "Restate and status at {node: 2} $(( $(date +%s) - start ))s after the raise"
-else
-  fail "observed '$(observed)', Restate at $(config_log_replication)"
-fi
-wait_until "every log at {node: 2}" 300 all_logs_at 2 \
-  && pass "every log at {node: 2} $(( $(date +%s) - start ))s after the raise" \
-  || fail "logs not all at {node: 2}: $(rctl logs list)"
-greet_answers && pass "Greeter answers after the raise" || fail "Greeter does not answer after the raise"
-wait "$INFLIGHT_PID" 2>/dev/null || true
-jq -e '.message' "$INFLIGHT_FILE" >/dev/null 2>&1 \
-  && pass "the invocation in flight across the raise completed" \
-  || fail "the invocation in flight did not complete: $(cat "$INFLIGHT_FILE")"
+change_with_inflight 2 raise
 
 # ===========================================================================
-step "Scenario: a decrease is rejected"
+step "Scenario: lowering logReplication and replicas in one update is rejected"
 if rejected kc patch restatecluster restate --type=merge \
-     -p '{"spec":{"cluster":{"logReplication":1}}}' --dry-run=server; then
-  pass "the API server rejected lowering log replication to 1"
+     -p '{"spec":{"cluster":{"logReplication":1},"compute":{"replicas":1}}}' --dry-run=server; then
+  pass "the API server rejected lowering both in one update"
 else
-  fail "the API server accepted lowering log replication to 1"
+  fail "the API server accepted lowering both in one update"
 fi
+
+# ===========================================================================
+step "Scenario: lower to 1 with an invocation in flight"
+change_with_inflight 1 lowering
 
 # ===========================================================================
 e2e_results

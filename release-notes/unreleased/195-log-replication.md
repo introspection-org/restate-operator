@@ -6,13 +6,16 @@
 Added `spec.cluster.logReplication` to the RestateCluster CRD: the number of nodes each log record
 is copied to.
 
-- With `autoProvision`, it is passed to ProvisionCluster. On a running cluster the operator raises the live value to
-  it once every node is alive, every log-server ready (and `read-write` from Restate v1.8.2), and
-  there are at least `2 * logReplication - 1` log-servers. It cannot be decreased, and
-  `spec.compute.replicas` must be at least `2 * logReplication - 1`.
+- With `autoProvision`, it is passed to ProvisionCluster. On a running cluster the operator raises
+  or lowers the live value to it once every node is alive, every log-server ready (and
+  `read-write` from Restate v1.8.2), and there are at least `2 * logReplication - 1` log-servers.
+  `spec.compute.replicas` must be at least `2 * logReplication - 1`, and one update cannot lower
+  both. The field overrides a value set with `restatectl`.
 - On every cluster, the operator reads the live value into
   `status.observed.logReplication` on each reconcile. Restate then
-  moves each log to a raised value separately.
+  moves each log to the new value separately.
+- Lowering applies to new segments only, so it does not make a node safe to remove; see the README
+  for the shrink order.
 
 ### Why This Matters
 A cluster scaled from one node to three kept writing one copy of each record. Restate stores any

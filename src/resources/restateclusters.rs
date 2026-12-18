@@ -34,6 +34,10 @@ pub static RESTATE_CLUSTER_FINALIZER: &str = "clusters.restate.dev";
 #[x_kube(validation = Rule::new(
     "!has(self.cluster) || !has(self.cluster.logReplication) || 2 * self.cluster.logReplication - 1 <= (has(self.compute.replicas) ? self.compute.replicas : 1)"
 ).message("spec.compute.replicas must be at least 2 * spec.cluster.logReplication - 1"))]
+// Removing nodes before logs move to the lower value can leave them unable to seal.
+#[x_kube(validation = Rule::new(
+    "!has(oldSelf.cluster) || !has(oldSelf.cluster.logReplication) || !has(self.cluster) || !has(self.cluster.logReplication) || self.cluster.logReplication >= oldSelf.cluster.logReplication || (has(self.compute.replicas) ? self.compute.replicas : 1) >= (has(oldSelf.compute.replicas) ? oldSelf.compute.replicas : 1)"
+).message("spec.cluster.logReplication and spec.compute.replicas cannot both be lowered in one update"))]
 pub struct RestateClusterSpec {
     /// clusterName sets the RESTATE_CLUSTER_NAME environment variable. Defaults to the object name.
     pub cluster_name: Option<String>,
@@ -48,7 +52,7 @@ pub struct RestateClusterSpec {
 }
 
 /// Cluster-wide configuration options
-#[derive(Deserialize, Serialize, Clone, Default, Debug, KubeSchema)]
+#[derive(Deserialize, Serialize, Clone, Default, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Cluster {
     /// Whether the operator should automatically provision the cluster.
@@ -57,11 +61,10 @@ pub struct Cluster {
     #[serde(default)]
     pub auto_provision: bool,
     /// logReplication is the number of nodes each log record is copied to. With autoProvision, the
-    /// operator provisions with it. It raises a running cluster to it once every node is alive and
+    /// operator provisions with it. It raises or lowers a running cluster to it once every node is alive and
     /// at least 2 * logReplication - 1 log-servers are ready (and read-write from Restate v1.8.2).
-    /// It cannot be decreased. If unset, log replication is left alone.
+    /// Lowering it does not make a node safe to remove. If unset, log replication is left alone.
     #[schemars(range(min = 1, max = 255))]
-    #[x_kube(validation = Rule::new("self >= oldSelf").message("logReplication cannot be decreased"))]
     pub log_replication: Option<i32>,
 }
 
